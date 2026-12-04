@@ -307,34 +307,35 @@ struct TranscodeFailureLadder: Sendable {
     }
 }
 
-/// Blocking codec work (a VideoToolbox session's creation or teardown, an ffmpeg child's snapshot straightening) off Swift concurrency's cooperative threads, which a
-/// wedged call would otherwise take for good: with as many wedged calls as the Mac has cores the whole runtime, HomeKit's
-/// handlers included, stops. A call that overruns its deadline is abandoned, left to finish on its own thread.
+/// Blocking codec work (a VideoToolbox session's creation or teardown, an ffmpeg child's snapshot straightening, a snapshot's JPEG work) off Swift
+/// concurrency's cooperative threads, which a wedged call would otherwise take for good: with as many wedged calls as the machine has cores the whole
+/// runtime, HomeKit's handlers included, stops. A call that overruns its deadline is abandoned, left to finish on its own thread.
+///
+/// At most `width` calls run at once, on threads of their own (`BlockingSlots`, kept for the next call); the others wait for a slot holding no
+/// thread, and a call still waiting at its deadline (or whose caller is cancelled) never runs. So calls wedged in a codec hold at most `width`
+/// threads, where 0.1.135's thread for every call piled them up until the process had none left, and a burst of snapshot work runs `width` at a
+/// time. Not on Dispatch's threads: on Linux every concurrent queue of a priority shares a pool of about as many threads as the cores (four on the
+/// box) with Swift concurrency's tasks of that priority, and a few corrections waiting for their ffmpeg child held up every task of their priority.
 enum CodecOffload {
-    /// The label of the queues (their threads are named after it in a backtrace; tests read it to see where a call ran).
+    /// The label of the queue each call's work runs in (tests read it with `__dispatch_queue_get_label` to see where a call ran).
     static let queueLabel = "CameraBridge.LiveCodecOffload"
+    /// Calls running at once: more than any box's cameras need for their snapshots, corrections and live views together, few enough to cap wedged calls.
+    static let width = 16
 
-    /// A serial queue of its own for each call, which libdispatch gives a thread at once. Not one concurrent queue: on Linux the threads of every
-    /// concurrent queue of a priority, and of Swift concurrency's tasks of that priority, are about as many as the cores (four on the box), and
-    /// libdispatch adds one a second past that, so a few corrections waiting for their ffmpeg child held up every task of their priority.
-    private static func ownQueue() -> DispatchQueue { DispatchQueue(label: queueLabel, qos: .userInitiated) }
+    private static let slots = BlockingSlots(label: queueLabel, width: width, threadName: "CodecOffload", qualityOfService: .userInitiated)
 
-    /// `work` on its own thread; throws `DeadlineExceeded` once `deadline` passes, however long `work` goes on.
-    /// `discard` receives what `work` returns after the deadline passed (nobody uses it: tear it down).
+    /// `work` on a thread of the offload's; throws `DeadlineExceeded` once `deadline` passes, however long `work` goes on (a call still waiting for a
+    /// slot then never runs). `discard` receives what `work` returns after the deadline passed (nobody uses it: tear it down).
     static func run<Value: Sendable>(deadline: Duration, discard: (@Sendable (Value) -> Void)? = nil,
                                      _ work: @escaping @Sendable () throws -> Value) async throws -> Value {
-        try await withDeadline(deadline) {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Value, any Error>) in
-                ownQueue().async { continuation.resume(with: Result { try work() }) }
-            }
-        } late: { result in
+        try await slots.run(deadline: deadline, late: { result in
             if case .success(let value) = result { discard?(value) }
-        }
+        }, work)
     }
 
-    /// `work` on its own thread; nobody waits for it (tearing down a transcoder).
+    /// `work` on a thread of the offload's when one is free; nobody waits for it (tearing down a transcoder).
     static func fireAndForget(_ work: @escaping @Sendable () -> Void) {
-        ownQueue().async(execute: work)
+        slots.submit(work)
     }
 }
 

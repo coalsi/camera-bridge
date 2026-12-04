@@ -225,7 +225,7 @@ final class ArchiveStore: ArchiveReading, ArchiveWriteTarget, Sendable {
         self.probes = probes
         log = tuning.log
         reads = ArchiveReadQueue(deadline: tuning.readDeadline)
-        archiveReads = ArchiveReadQueue(width: tuning.archiveReadWidth, deadline: tuning.readDeadline)
+        archiveReads = ArchiveReadQueue(width: tuning.archiveReadWidth, deadline: tuning.readDeadline, name: "NVR archive")
         mover = ArchiveMoveWorker(prepare: environment.archivePolicy?.lowerThreadPriority)
         eventLog = ArchiveEventLog(log: tuning.log)
         skyLog = SkyLogStore(log: tuning.log)

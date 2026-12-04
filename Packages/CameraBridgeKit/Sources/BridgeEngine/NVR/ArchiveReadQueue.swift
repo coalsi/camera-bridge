@@ -2,123 +2,96 @@ import BridgeSupport
 import Foundation
 import Synchronization
 
-/// Runs blocking disk reads on their own threads, `width` at a time, each with a deadline (Mac spec 3 and 7: nothing on the cooperative pool
+/// Runs blocking disk reads on threads of their own, `width` at a time, each with a deadline (Mac spec 3 and 7: nothing on the cooperative pool
 /// touches the disk). A read that is still waiting for a slot or running when its deadline passes is reported as `ArchiveError.timedOut`;
-/// a waiting one is dropped, a running one finishes on its own thread (its result is discarded) and keeps its slot until it returns.
+/// a waiting one is dropped, a running one finishes on its own thread (its result is discarded) and keeps its slot until it returns. A read
+/// whose caller is cancelled while it waits is dropped too: it would run for nobody, ahead of the reads that still want an answer.
 ///
-/// Each slot is a serial Dispatch queue of its own, which libdispatch gives a thread whenever it has work. Not one concurrent queue: on Linux
-/// the threads of every concurrent queue of a priority, and of Swift concurrency's tasks of that priority, are about as many as the cores, and
-/// libdispatch adds one a second past that, so reads hung on a drive that stopped answering held up the box's own reads for seconds.
+/// The slots are `BlockingSlots`: threads of the queue's own, each kept for the next read. Not one concurrent Dispatch queue: on Linux the
+/// threads of every concurrent queue of a priority, and of Swift concurrency's tasks of that priority, are about as many as the cores, and
+/// libdispatch adds one a second past that, so reads hung on a drive that stopped answering held up the box's own reads for seconds. (0.1.135
+/// gave each slot a serial Dispatch queue instead; libdispatch ended its thread after 5 s idle, and the next read made a new one.)
 final class ArchiveReadQueue: Sendable {
-    private struct Job {
-        var id: UInt64
-        var start: @Sendable () -> Void
-        var fail: @Sendable () -> Void
-    }
-
-    private struct State {
-        var nextID: UInt64 = 0
-        /// The slots no job holds.
-        var free: [Int]
-        var waiting: [Job] = []
-    }
-
-    private let state: Mutex<State>
-    /// A job runs on its slot's queue.
-    private let slots: [DispatchQueue]
-    let width: Int
+    private let slots: BlockingSlots
     let deadline: Duration
+    var width: Int { slots.width }
 
-    init(width: Int = ArchiveConstants.maximumConcurrentReads, deadline: Duration = .seconds(ArchiveConstants.readDeadline)) {
-        self.width = max(1, width)
+    /// `name`: the name of the queue's threads, in a backtrace.
+    init(width: Int = ArchiveConstants.maximumConcurrentReads, deadline: Duration = .seconds(ArchiveConstants.readDeadline), name: String = "NVR reads") {
         self.deadline = deadline
-        slots = (0..<self.width).map { _ in DispatchQueue(label: "CameraBridge.NVR.reads", qos: .userInitiated) }
-        state = Mutex(State(free: Array((0..<self.width).reversed())))
+        slots = BlockingSlots(label: "CameraBridge.NVR.reads", width: width, threadName: name, qualityOfService: .userInitiated)
     }
 
-    /// Reads (or runs anything blocking) with the queue's width and deadline. Throws `ArchiveError.timedOut` after the deadline, otherwise what
-    /// `work` throws.
+    /// Reads (or runs anything blocking) with the queue's width and deadline. Throws `ArchiveError.timedOut` after the deadline, `CancellationError`
+    /// when the caller is cancelled (at once, also while the read waits), otherwise what `work` throws.
     func run<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value) async throws -> Value {
-        let id = state.withLock { state -> UInt64 in
-            state.nextID += 1
-            return state.nextID
-        }
         do {
-            return try await withDeadline(deadline) {
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Value, any Error>) in
-                    self.submit(Job(id: id, start: { continuation.resume(with: Result { try work() }) },
-                                    fail: { continuation.resume(throwing: ArchiveError.timedOut) }))
-                }
-            }
+            return try await slots.run(deadline: deadline, work)
         } catch is DeadlineExceeded {
-            cancel(id)
             throw ArchiveError.timedOut
         }
     }
 
-    /// Jobs running and waiting (tests).
-    var load: (running: Int, waiting: Int) { state.withLock { (width - $0.free.count, $0.waiting.count) } }
-
-    private func submit(_ job: Job) {
-        let slot = state.withLock { state -> Int? in
-            guard let slot = state.free.popLast() else {
-                state.waiting.append(job)
-                return nil
-            }
-            return slot
-        }
-        if let slot { launch(job, on: slot) }
-    }
-
-    private func launch(_ job: Job, on slot: Int) {
-        slots[slot].async {
-            job.start()
-            self.finished(slot)
-        }
-    }
-
-    private func finished(_ slot: Int) {
-        let next = state.withLock { state -> Job? in
-            guard !state.waiting.isEmpty else {
-                state.free.append(slot)
-                return nil
-            }
-            return state.waiting.removeFirst()   // the slot passes to the next job
-        }
-        if let next { launch(next, on: slot) }
-    }
-
-    private func cancel(_ id: UInt64) {
-        let dropped = state.withLock { state -> Job? in
-            guard let position = state.waiting.firstIndex(where: { $0.id == id }) else { return nil }
-            return state.waiting.remove(at: position)
-        }
-        dropped?.fail()
-    }
+    /// Slots held by reads and reads waiting for one (tests).
+    var load: (running: Int, waiting: Int) { slots.load }
 }
 
 /// The open read handles (at most `ArchiveConstants.maximumOpenReadHandles`), least recently used closed first. A handle stays readable after
 /// its file is unlinked, so a player in the middle of a file keeps reading what retention just deleted until the handle is retired.
 final class ArchiveHandleCache: Sendable {
-    /// One open file. Reads on it are serial (seek, then read); `close` waits for a read in progress.
-    private final class Entry: Sendable {
-        private let handle: Mutex<FileHandle?>
+    /// Reads `count` bytes at `offset` of an open file (blocking; shorter at the end of the file). Tests replace it.
+    typealias Reader = @Sendable (_ handle: FileHandle, _ offset: UInt64, _ count: Int) throws -> Data
 
-        init(_ handle: FileHandle) { self.handle = Mutex(handle) }
+    /// One open file. Reads on it are serial (seek, then read). `close` never waits for a read in progress (one hung in a drive that stopped
+    /// answering would hold up whoever closes: `stop()`, the archive monitor when the drive goes away, the retention sweep): the handle is marked
+    /// closed, no read starts on it any more, and the last read in progress closes it when it returns.
+    private final class Entry: Sendable {
+        private struct State {
+            var handle: FileHandle?
+            /// Reads that took the handle and have not returned.
+            var readers = 0
+            var closed = false
+        }
+
+        private let state: Mutex<State>
+        /// Held across a read's seek and read, never by `close`.
+        private let serial = Mutex(())
+        private let reader: Reader
+
+        init(_ handle: FileHandle, reader: @escaping Reader) {
+            state = Mutex(State(handle: handle))
+            self.reader = reader
+        }
 
         /// nil when the entry was closed (evicted) meanwhile.
         func read(offset: UInt64, count: Int) throws -> Data? {
-            try handle.withLock { handle -> Data? in
-                guard let handle else { return nil }
-                return try Self.read(from: handle, offset: offset, count: count)
-            }
+            guard let handle = state.withLock({ state -> FileHandle? in
+                guard !state.closed, let handle = state.handle else { return nil }
+                state.readers += 1
+                return handle
+            }) else { return nil }
+            defer { finishedReading() }
+            return try serial.withLock { _ in try reader(handle, offset, count) }
         }
 
         func close() {
-            handle.withLock { handle in
-                try? handle?.close()
-                handle = nil
+            let handle = state.withLock { state -> FileHandle? in
+                state.closed = true
+                guard state.readers == 0 else { return nil }   // the last read closes it
+                defer { state.handle = nil }
+                return state.handle
             }
+            try? handle?.close()
+        }
+
+        private func finishedReading() {
+            let handle = state.withLock { state -> FileHandle? in
+                state.readers -= 1
+                guard state.closed, state.readers == 0 else { return nil }
+                defer { state.handle = nil }
+                return state.handle
+            }
+            try? handle?.close()
         }
 
         static func read(from handle: FileHandle, offset: UInt64, count: Int) throws -> Data {
@@ -140,9 +113,16 @@ final class ArchiveHandleCache: Sendable {
     }
 
     private let state = Mutex(State())
+    private let reader: Reader
     let capacity: Int
 
-    init(capacity: Int = ArchiveConstants.maximumOpenReadHandles) { self.capacity = max(1, capacity) }
+    init(capacity: Int = ArchiveConstants.maximumOpenReadHandles, reader: @escaping Reader = ArchiveHandleCache.readAt) {
+        self.capacity = max(1, capacity)
+        self.reader = reader
+    }
+
+    /// The reader every cache uses unless a test gives it another.
+    static let readAt: Reader = { handle, offset, count in try Entry.read(from: handle, offset: offset, count: count) }
 
     var openCount: Int { state.withLock { $0.entries.count } }
 
@@ -161,7 +141,7 @@ final class ArchiveHandleCache: Sendable {
             // through a new handle; when that does better, the cached one is replaced. When it does not, the first answer stands.
             if let fresh = try? FileHandle(forReadingFrom: url) {
                 defer { try? fresh.close() }
-                if let again = try? Entry.read(from: fresh, offset: offset, count: count), again.count > (first?.count ?? -1) {
+                if let again = try? reader(fresh, offset, count), again.count > (first?.count ?? -1) {
                     replace(segment: segment, stale: entry)
                     return again
                 }
@@ -172,7 +152,7 @@ final class ArchiveHandleCache: Sendable {
         // Closed by an eviction between the lookup and the read: a private handle for this one read.
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        return try Entry.read(from: handle, offset: offset, count: count)
+        return try reader(handle, offset, count)
     }
 
     /// Drops the cached handle `stale` of `segment` (if it is still the cached one) and closes it; the next read opens the file again.
@@ -225,7 +205,7 @@ final class ArchiveHandleCache: Sendable {
             state.order.append(segment)
             return entry
         }) { return existing }
-        let opened = Entry(try FileHandle(forReadingFrom: url))   // blocking, outside the lock
+        let opened = Entry(try FileHandle(forReadingFrom: url), reader: reader)   // blocking, outside the lock
         let (entry, evicted) = state.withLock { state -> (Entry, [Entry]) in
             if let existing = state.entries[segment] { return (existing, [opened]) }   // another read opened it first
             state.entries[segment] = opened

@@ -596,19 +596,21 @@ extension BridgeEngine {
         let mainMeasured = Self.sameSize(main, facts?.main) ? facts?.main?.codec : nil
         let subMeasured = Self.sameSize(sub, facts?.sub) ? facts?.sub?.codec : nil
         result.planned = Self.plannedEncoderFixes(main: main, mainProfile: snapshot?.mainProfile, sub: sub, subProfile: snapshot?.subProfile,
-                                                  mainHasBFrames: facts?.main?.hasBFrames == true,
-                                                  mainMeasuredCodec: mainMeasured, subMeasuredCodec: subMeasured)
+                                                  mainHasBFrames: facts?.main?.hasBFrames == true, subMeasuredCodec: subMeasured)
         var notes = note.map { [$0] } ?? []
         result.streamsNote = note
         for plan in result.planned {
             let name = plan.isSub ? "sub" : "main"
-            var shown = plan.before
+            var shown = plan.before, after = plan.edit.desired
             if let real = Self.measuredCodecMismatch(reported: plan.before.encoding, measured: plan.isSub ? subMeasured : mainMeasured) {
                 shown.encoding = real
+                // A codec the setup keeps (the main stream's, or a sub stream's the camera offers no H.264 for) is not written, so the
+                // camera goes on sending what it sends.
+                if !plan.edit.rewriteCodec, Self.codecDisplayName(after.encoding) == Self.codecDisplayName(plan.before.encoding) { after.encoding = real }
                 notes.append("The camera says its \(name) stream is \(Self.codecDisplayName(plan.before.encoding)), but it sends \(real).")
             }
             changes.append(.init(label: plan.isSub ? "Sub stream" : "Main stream", now: CameraSetupText.encoder(shown),
-                                 after: CameraSetupText.encoder(plan.edit.desired)))
+                                 after: CameraSetupText.encoder(after)))
             if plan.isSub { streams.subEncoder = plan.before; streams.subOptions = plan.options } else { streams.mainEncoder = plan.before; streams.mainOptions = plan.options }
         }
         result.backup = streams.isEmpty ? nil : streams

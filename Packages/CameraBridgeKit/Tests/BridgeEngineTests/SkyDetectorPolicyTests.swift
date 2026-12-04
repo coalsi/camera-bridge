@@ -299,9 +299,11 @@ extension SkyDetectorTests {
     // MARK: Ruling S25b: a card changed while the detector was off
 
     /// The matches kept in the rig's camera's folder.
+    /// On the rig's clock: on the real one the test's flights (`SkyFixtures.aimEpoch`, 2026-10-25) are older than the 30 days a plane's matches are
+    /// kept (`SkyAimStore.planeLifetime`), and the store drops them as it opens.
     static func matchesKept(_ rig: SkyDetectorRig) async -> [AimCorrespondence] {
         await SkyAimStore(directory: rig.aimFile.deletingLastPathComponent(), log: Log(category: "SkyTest"), start: singleModel, pictureWidth: 1920,
-                          pictureHeight: 1080).correspondences()
+                          pictureHeight: 1080, now: { rig.clock.value }).correspondences()
     }
 
     @Test(arguments: CardChange.allCases) func aCardChangedWhileTheDetectorWasOffStartsTheAimAgain(_ change: CardChange) async throws {

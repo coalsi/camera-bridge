@@ -88,7 +88,13 @@ user-info stripping, of `Duration` → seconds conversions, of URL-error sanitiz
 `withDeadline(_:followsCancellation:_:late:)` + `DeadlineExceeded` (HAPCamera's delegate calls, HAP's handler timeout,
 BridgeEngine's runtime, CameraAdapters' `withTimeout`, `AuthenticatingHTTPClient.data(for:)`), `AsyncSerialLock`
 (`withLock`, `withLockUnlessCancelled`, `waiterCount`, `isLocked`; HAPCamera's stream services and controller,
-BridgeEngine's lifecycle operations), `Duration.timeInterval` (`Backoff.swift`; every module but FMP4, whose dependency
+BridgeEngine's lifecycle operations), `BlockingSlots` (`BlockingSlots.swift`: blocking work on threads of its own, at most `width` at
+a time, each call with a deadline; a call waiting for a slot holds nothing and never runs once its deadline passes or its caller is cancelled,
+a running one keeps its slot and hands a late result to `late`; a slot's thread stays `idleLifetime` for the next call, named `threadName`;
+`run(deadline:late:_:)`, `submit(_:)`, `load`, `threadCount`. BridgeEngine's `ArchiveReadQueue`, `CodecOffload` and the archive mover's
+relay (`ArchiveMoveWorker`), the Sky Watcher's thumbnails and the daemon's folder checks; PlatformLinux's name lookups. On Linux libdispatch
+shares about one thread a core among all work of a priority and ends a worker idle for 5 s; 2026-11-27), `Duration.timeInterval`
+(`Backoff.swift`; every module but FMP4, whose dependency
 graph has no BridgeSupport), `Hashes.sha1` and `Hashes.sha256` (`Hashes.swift`, swift-crypto: CameraAdapters' ONVIF
 PasswordDigest, which replaced a hand-written SHA-1, W4 review, and its IPCamera Web latch's in-memory fingerprint of
 refused credentials), `URLFreeErrors` (`URLFreeErrors.swift`: `sanitized(_:request:timedOut:passing:)`

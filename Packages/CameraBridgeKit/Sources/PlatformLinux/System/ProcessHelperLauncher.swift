@@ -130,12 +130,15 @@ private final class ProcessHelper: HelperProcess {
         startReading()
     }
 
-    /// Reads the pipe on a thread of its own (a blocking read, to its end), cutting it into lines.
+    /// Reads the pipe on a thread of its own (a blocking read, to its end), cutting it into lines. Not one of libdispatch's: the read lasts as long as
+    /// the helper runs (go2rtc's, as long as the daemon), and on Linux it held one of the few threads (about one a core) that libdispatch shares
+    /// among every task and concurrent queue of its priority for all that time.
     private func startReading() {
         let continuation = stream.continuation
         let readHandle = pipe.fileHandleForReading
         let descriptor = readHandle.fileDescriptor
-        DispatchQueue.global(qos: .utility).async {
+        Thread {
+            Thread.current.name = "Helper output"
             var splitter = HelperOutput.LineSplitter()
             var buffer = [UInt8](repeating: 0, count: 16 * 1024)
             while true {
@@ -148,7 +151,7 @@ private final class ProcessHelper: HelperProcess {
             if let rest = splitter.finish() { continuation.yield(rest) }
             continuation.finish()
             try? readHandle.close()
-        }
+        }.start()
     }
 
     private func finished(_ exit: HelperExit) {

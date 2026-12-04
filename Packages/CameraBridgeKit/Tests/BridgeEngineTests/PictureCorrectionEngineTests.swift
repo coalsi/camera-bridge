@@ -738,7 +738,8 @@ extension PictureCorrectionEngineTests {
     @Test(.timeLimit(.minutes(1))) func theCorrectionBlocksNoThreadOfTheCooperativePool() async throws {
         // The codecs' correctJPEG waits for an ffmpeg child. As many waiting corrections as the cooperative pool has threads (the box's four
         // also serve HomeKit and RTP) would leave nothing to run anything else on until they end; on threads of their own, other work goes on.
-        let count = max(4, ProcessInfo.processInfo.activeProcessorCount)
+        // (At most `CodecOffload.width` run at once, for every test of the process: this one takes at most half, so the others' snapshots go on.)
+        let count = min(max(4, ProcessInfo.processInfo.activeProcessorCount), CodecOffload.width / 2)
         let entered = Box(0)
         let release = DispatchSemaphore(value: 0)
         let correct = CorrectedSnapshots.offloaded(deadline: .seconds(30)) { jpeg, _ in

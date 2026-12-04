@@ -16,7 +16,7 @@ public enum CameraSetupStepID: String, Sendable, Codable, CaseIterable {
     case timeZone, timeSource, cleanPicture, streams, upnp, cloud, videoPassword, extraServices, internetWatch
 }
 
-/// One value a step changes, as a person reads it ("Main stream": "H.265, 20 fps, keyframe every 2.5 s" → "H.264, 20 fps, keyframe every 2 s").
+/// One value a step changes, as a person reads it ("Main stream": "H.265, 20 fps, keyframe every 2.5 s" → "H.265, 20 fps, keyframe every 2 s").
 public struct CameraSetupChange: Sendable, Codable, Equatable {
     public var label: String
     public var now: String

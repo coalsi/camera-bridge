@@ -79,6 +79,21 @@ import Testing
         #expect(alone == RetentionPlanner.TieredPlan())
     }
 
+    @Test func filesOnTheirWayToTheArchiveMakeNoOtherFileMoveButCountForTheHardLimit() {
+        // A move is under way (100 MB, counted with the open files) and three 100 MB files are closed, under a 200 MB limit: the box keeps two, so
+        // only one more moves. Counting the moving file as staying moved two.
+        let closed = [Self.file(0, hoursAgo: 3), Self.file(1, hoursAgo: 2), Self.file(2, hoursAgo: 1)]
+        var drive = Self.drive()
+        drive.leavingBytes = 100 * Self.mb
+        let plan = RetentionPlanner.plan(Self.input(closed, open: 100 * Self.mb, maximum: 200 * Self.mb), archive: drive)
+        #expect(plan.moves == [closed[0]] && plan.deletions.isEmpty)
+        // A mover stuck on a hung drive keeps its file on the box: over the hard limit (350 MB) the oldest is deleted as without an archive.
+        var stuck = Self.drive(hard: 350 * Self.mb)
+        stuck.leavingBytes = 100 * Self.mb
+        let hard = RetentionPlanner.plan(Self.input(closed, open: 100 * Self.mb, maximum: 200 * Self.mb), archive: stuck)
+        #expect(hard.deletions == [closed[0]] && hard.moves.isEmpty, "400 MB on the box is over the hard limit: deleted, not moved")
+    }
+
     @Test func movesStayAboveTheArchivesFloor() {
         // 1,000 MB free on the archive with a floor of 750 MB: room for two of the five 100 MB files that must leave the box.
         let files = (0..<6).map { Self.file($0 % 3, hoursAgo: Double(10 - $0)) }

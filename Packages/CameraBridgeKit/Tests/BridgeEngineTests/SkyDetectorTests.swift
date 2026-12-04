@@ -191,9 +191,11 @@ final class SkyDetectorRig: Sendable {
         #expect((2...SkyPathPoint.maximumPerEntry).contains(plane.path.count) && plane.path.first?.t == 0)
         #expect(plane.path.allSatisfy { $0.x > 0 && $0.x < 0.5 && $0.y > 0 && $0.y < 1 }, "the left lens, in the original picture's 0…1")
         #expect(abs(plane.measures.azimuth - flight.direction(at: plane.start).azimuth) < 2, "\(plane.measures.azimuth)")
-        // The match went to the aim, in one pass: the aim's matches are the aircraft's.
+        // The match went to the aim, in one pass: the aim's matches are the aircraft's. Read on the rig's clock: on the real one the test's flight
+        // (`SkyFixtures.aimEpoch`, 2026-10-25) is older than the 30 days a plane's matches are kept (`SkyAimStore.planeLifetime`), and the store
+        // drops them as it opens (the test failed everywhere from 2026-11-24).
         let store = SkyAimStore(directory: rig.data.url.appending(path: "sky/\(SkyDetectorRig.camera.uuidString)", directoryHint: .isDirectory),
-                                log: Log(category: "SkyTest"), start: Self.dualModel, pictureWidth: 4256, pictureHeight: 1888)
+                                log: Log(category: "SkyTest"), start: Self.dualModel, pictureWidth: 4256, pictureHeight: 1888, now: { rig.clock.value })
         let matches = await store.correspondences()
         #expect(!matches.isEmpty && matches.allSatisfy { $0.object == flight.hex && $0.source == .plane })
         #expect(rig.stillsAsked.value.count == 1, "only the unexplained light's picture is asked for")

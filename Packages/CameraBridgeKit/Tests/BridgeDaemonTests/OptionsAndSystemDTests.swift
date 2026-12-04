@@ -113,6 +113,34 @@ import Glibc
         #expect(throws: DaemonOptions.UsageError.self) { try DaemonOptions.parse(arguments: ["--setup-token-file", directory.file("missing").path]) }
     }
 
+    // MARK: A test VM's stand-in for the website (the systemd credential cb.test.website)
+
+    /// The credential as systemd hands it to the unit: a file named after it in `$CREDENTIALS_DIRECTORY`.
+    static func parseWithCredential(_ value: String?) throws -> DaemonOptions {
+        let directory = try TemporaryDirectory()
+        defer { directory.remove() }
+        if let value { try Data(value.utf8).write(to: directory.file("cb.test.website")) }
+        return try DaemonOptions.parse(arguments: [], environment: ["CREDENTIALS_DIRECTORY": directory.url.path(percentEncoded: false)])
+    }
+
+    @Test func aTestVMsWebsiteComesFromItsCredential() throws {
+        #expect(try Self.parseWithCredential("http://10.0.2.2:18091\n").testWebsite == URL(string: "http://10.0.2.2:18091"))
+        #expect(try Self.parseWithCredential("https://website.test/").testWebsite == URL(string: "https://website.test"), "one closing slash is allowed and dropped")
+    }
+
+    @Test func aRealBoxHasNoTestWebsite() throws {
+        #expect(try DaemonOptions.parse(arguments: []).testWebsite == nil, "no credentials at all")
+        #expect(try Self.parseWithCredential(nil).testWebsite == nil, "credentials, but not this one")
+    }
+
+    /// Never the real website instead: a value that is not a plain web address stops the daemon, so a test that sets it wrongly fails loudly.
+    @Test(arguments: ["", "\n", "10.0.2.2:18091", "ftp://10.0.2.2", "http://", "http://10.0.2.2:18091/api/v1/box", "http://user:pw@10.0.2.2",
+                      "http://10.0.2.2/?x", "http://10.0.2.2#x", "http://10.0.2.2 /", "http://10.0.2.2:0", "http://10.0.2.2:70000", "http://[::1]:18091",
+                      "http://10.0.2.2:18091\nhttp://other.test"])
+    func aCredentialThatIsNoWebAddressStopsTheStart(value: String) {
+        #expect(throws: DaemonOptions.UsageError.self) { try Self.parseWithCredential(value) }
+    }
+
     @Test(arguments: [["--port", "0"], ["--port", "70000"], ["--port", "abc"], ["--port"], ["--hap-base-port", "-1"], ["--log-level", "loud"], ["--wat"], ["--data-dir"], ["--allowed-host"]])
     func badCommandLinesAreRefused(arguments: [String]) {
         #expect(throws: DaemonOptions.UsageError.self) { try DaemonOptions.parse(arguments: arguments) }

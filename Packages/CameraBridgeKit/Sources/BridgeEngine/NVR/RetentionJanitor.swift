@@ -27,7 +27,7 @@ extension ArchiveStore {
             guard state.isCurrent(run), state.isReady, let folder = state.folder, state.pause != .noFolder, state.pause != .folderMissing,
                   !state.stalled, let space = state.space, space.total > 0 else { return nil }
             let limits = ArchiveStorageStatus(totalBytes: space.total, floorBytes: state.floorBytes)
-            let archive = Self.archiveInput(state, mainLimits: limits, now: tuning.now())
+            var archive = Self.archiveInput(state, mainLimits: limits, now: tuning.now())
             var maximumBytes = limits.effectiveMaximumBytes(maxSizeGB: state.maxSizeGB)
             if archive == nil, Self.awaitsArchiveLoad(&state.drive, now: .now, grace: tuning.archiveLoadGrace) {
                 maximumBytes = max(maximumBytes, limits.hardMaximumBytes)
@@ -43,10 +43,12 @@ extension ArchiveStore {
                 .map { RetentionCandidate(camera: $0.camera, segment: $0.segment, startMs: $0.startMs, endMs: $0.endMs, bytes: $0.bytes) }
             // The file being moved is no candidate, but it is on the box until the move ends (a mover stuck on a hung drive keeps it there), and so
             // is the box's copy of a moved file until it is deleted (it waits while the drive is away): their bytes count, like an open file's, so
-            // the box's limits hold whatever the mover does.
+            // the box's hard limit holds whatever the mover does. They are on their way out, though: they make no other file move.
             let movingBytes = state.drive.moving.flatMap { item in state.catalog.file(camera: item.move.camera, segment: item.segment) }
                 .flatMap { $0.tier == .main && !$0.isOpen ? $0.bytes : nil } ?? 0
-            let leftBytes = state.drive.pendingMainRemovals.values.reduce(movingBytes) { $0 + $1.bytes } + keptMain.reduce(0) { $0 + $1.bytes }
+            let leavingBytes = state.drive.pendingMainRemovals.values.reduce(movingBytes) { $0 + $1.bytes }
+            let leftBytes = leavingBytes + keptMain.reduce(0) { $0 + $1.bytes }
+            archive?.leavingBytes = leavingBytes   // on their way out: they make no other file move (`RetentionPlanner.ArchiveInput.leavingBytes`)
             let input = RetentionPlanner.Input(closed: closed, openBytes: state.catalog.openFiles.reduce(leftBytes) { $0 + $1.bytes },
                                                ageRuleRuns: ageRuleRuns, nowMs: ArchiveTime.ms(now),
                                                keepDays: state.keepDays, maximumBytes: maximumBytes)

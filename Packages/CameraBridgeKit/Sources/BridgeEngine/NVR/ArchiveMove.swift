@@ -302,7 +302,16 @@ enum ArchiveMove {
 /// Mac that throttles its disk use too) and, on the box, `nice` 19 and the idle I/O class (`ArchivePlatformPolicy.lowerThreadPriority`, called once
 /// on each new thread). The thread ends when nothing is queued and a new one starts with the next job, so a thread is never reused for other work
 /// (Dispatch's would be: a priority set on one would stay with it).
+///
+/// The mover's thread never answers a job's caller itself: `relay`, a thread of normal priority, does. On Linux a thread starts with its creator's
+/// `nice` value and I/O class, and answering the caller can make one (the cooperative pool's, when none of its threads is free): made from the
+/// mover's thread, it and every thread it made in turn ran the engine's work at the mover's priority (review O1, Nov 11).
 final class ArchiveMoveWorker: Sendable {
+    /// Answers the callers. Its one thread is made once, by the first worker's maker (the store's, at the start), and waits for a year between jobs,
+    /// so the mover's thread never makes it.
+    private static let relay = BlockingSlots(label: "CameraBridge.NVR.mover-relay", width: 1, threadName: "NVR move relay", qualityOfService: .utility,
+                                             idleLifetime: .seconds(365 * 86_400))
+
     private struct State {
         var jobs: [@Sendable () -> Void] = []
         var running = false
@@ -313,11 +322,15 @@ final class ArchiveMoveWorker: Sendable {
 
     init(prepare: (@Sendable () -> Void)?) {
         self.prepare = prepare
+        Self.relay.submit {}   // its thread exists from now on, made here
     }
 
     func run<Value: Sendable>(_ work: @escaping @Sendable () -> Value) async -> Value {
         await withCheckedContinuation { (continuation: CheckedContinuation<Value, Never>) in
-            submit { continuation.resume(returning: work()) }
+            submit {
+                let value = work()
+                Self.relay.submit { continuation.resume(returning: value) }   // wakes the relay's thread; makes none
+            }
         }
     }
 

@@ -59,7 +59,8 @@ actor SecureAddressService {
     private let backend: any BridgeBackend
     private let system: any SystemControlling
     private let directory: URL
-    private let client: BoxClient
+    /// The website's box API (`BoxClient.base`: the real website, or a test VM's stand-in).
+    nonisolated let client: BoxClient
     private let resolver: @Sendable (String) async -> [String]
     private let now: @Sendable () -> Date
     private let log = Log(category: "secure-address")

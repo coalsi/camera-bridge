@@ -142,8 +142,8 @@ POST   /api/v1/cameras/{id}/pan-tilt  viewer: {pan, tilt, zoom?} (-1 to 1 each; 
                                       sentence says zoom), 422 pan_tilt_failed
 GET    /api/v1/cameras/{id}/pairing   {accessoryName, paired, setupCode, setupURI, qrSVG, blocker?, blockerMessage?, blockerAction?}
 POST   /api/v1/cameras/{id}/reset-pairing
-POST   /api/v1/cameras/{id}/optimize        {confirm: true}: the HomeKit optimizer for this camera (one at a time, 20 to 40 s; it can lower the bit rate,
-                                      change H.265 to H.264 and restarts the camera) -> {applied, failed, canUndo, mayNeedRecordingReEnabled, scoreBefore, scoreAfter}
+POST   /api/v1/cameras/{id}/optimize        {confirm: true}: the HomeKit optimizer for this camera (one at a time, 20 to 40 s; it can lower the bit rate
+                                      and make the sub stream H.264, keeps the main stream's codec, and restarts the camera) -> {applied, failed, canUndo, mayNeedRecordingReEnabled, scoreBefore, scoreAfter}
 POST   /api/v1/cameras/{id}/optimize/undo   -> 204
 GET    /api/v1/cameras/{id}/setup     "Set up for Camera Bridge", read only: {steps: [{id, title, status, changes: [{label, now, after}], detail?, needsRestart,
                                       fixAddress?: {addressing: {address, subnetMask, gateway, hardwareAddress?, interface?}, changes, method}}], state?, canRestore,

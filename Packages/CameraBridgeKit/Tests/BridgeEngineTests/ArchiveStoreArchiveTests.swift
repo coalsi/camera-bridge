@@ -466,6 +466,36 @@ import Testing
         #expect(harness.store.writeState.pause == nil)
     }
 
+    /// A retention pass while a move was under way counted the file being moved as taking room on the box, but not as a candidate either, so it planned
+    /// one more move than the box needed: the box ended a file below its limit. It made `aDriveThatGoesAway…` fail now and then (three files on the
+    /// archive instead of two), when the pass the archive drive's load asks for ran during the test's moves. In use, any pass during a slow move to a
+    /// USB drive did it. The file being moved, and the box's copies of moved files, are on their way out: they no longer make a pass move another.
+    @Test func aPassDuringAMoveMovesNoMoreThanTheBoxNeeds() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let held = Box(false)
+        let (harness, results) = try Self.harness(count: 4, moveCrash: { step in
+            if step == .copied, !held.value {
+                held.set(true)
+                gate.wait()   // the first move stays under way
+            }
+            return false
+        })
+        defer { gate.signal() }
+        #expect(await Self.started(harness))
+        let store = harness.store
+        #expect(await Self.squeeze(harness, keep: 2))
+        await store.runRetention(store.currentRun)
+        #expect(await eventually(timeout: archiveStorePatience) { held.value }, "the first move is under way")
+        await store.runRetention(store.currentRun)
+        let planned = store.state.withLock { $0.drive.plannedMoves.map(\.segment) }
+        #expect(planned == [results[1].file.segment], "only the other of the two the box needed to move: \(planned)")
+        gate.signal()
+        #expect(await eventually(timeout: archiveStorePatience) {
+            store.state.withLock { $0.drive.plannedMoves.isEmpty && $0.drive.moving == nil && $0.drive.pendingMainRemovals.isEmpty }
+        })
+        #expect(results.map { Self.tier(store, $0) } == [.archive, .archive, .main, .main])
+    }
+
     @Test func aDriveThatGoesAwayShowsItsRecordingsAsAwayAndTheyPlayAgainWhenItIsBack() async throws {
         let (harness, results) = try Self.harness(count: 4)
         #expect(await Self.started(harness))

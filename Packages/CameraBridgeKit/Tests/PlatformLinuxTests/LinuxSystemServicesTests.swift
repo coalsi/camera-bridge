@@ -288,6 +288,24 @@ import Testing
         #expect(await helper.waitUntilExit() == exit, "waiting again returns the same answer")
     }
 
+    /// Review (Nov 11): each helper's output was read on a thread of libdispatch's utility pool (about one a core, shared with every task of that
+    /// priority) for as long as the helper ran: go2rtc's, for the daemon's whole life. It is read on a thread of its own now.
+    @Test func readingAHelpersOutputHoldsNoThreadOfTheSharedPool() async throws {
+        let count = ProcessInfo.processInfo.activeProcessorCount + 2
+        let helpers = try (0..<count).map { _ in try shell("echo started; exec sleep 30") }
+        defer { for helper in helpers { helper.terminate() } }
+        // Asked while every reader is reading (or, on the pool, waiting for a thread to read on).
+        let asked = ContinuousClock.now
+        let waited = await Task(priority: .utility) { asked.duration(to: .now) }.value
+        #expect(waited < .seconds(1), "a task of the readers' old priority waited \(waited) for a thread")
+        for helper in helpers {
+            var lines = helper.output.makeAsyncIterator()
+            #expect(await lines.next() == "started", "the helper runs and its output is read")
+        }
+        for helper in helpers { helper.terminate() }
+        for helper in helpers { _ = await helper.waitUntilExit() }
+    }
+
     @Test func aLongLineIsClipped() async throws {
         let helper = try shell("head -c 5000 /dev/zero | tr '\\0' 'x'; echo")
         let lines = await collect(helper)

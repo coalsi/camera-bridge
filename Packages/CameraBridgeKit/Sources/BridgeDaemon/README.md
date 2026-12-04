@@ -44,6 +44,13 @@ The NVR (2026-10-10, docs/CONTRACT_CHANGES.md): `DaemonOptions.recordingsDirecto
 
 Away from home (2026-11-12, docs/CONTRACT_CHANGES.md; BridgeWeb README, "Away from home"): `RequestFileSystemControl` takes a new `awayHelper` parameter (default `/usr/sbin/cb-away`, the root helper the tests point at a stand-in) and implements `SystemControlling.awayStatus` (reads `status/away.json`) and `SystemControlling.setAway` (the `away-set` job: it waits for the job's `ok` or `failed`, then for a status that lists exactly the devices of the request, so a job end that belongs to an older request does not count; a failure is its `message`). `Daemon.awayNetwork` (internal) gives the web interface (`WebConfiguration.awayNetwork`) a `LinuxAwayNetwork` (internal; PlatformLinux's `InterfaceAddresses.globalIPv6` and the LAN interfaces' prefixes, and the platform's network change monitor as its stream of changes) on Camera Bridge OS, and none anywhere else (a development daemon, a Mac, an older image). `AwayService` and `AwayRules` (BridgeWeb, internal) do the rest.
 
+A test VM's stand-in for the website (2026-11-13, docs/CONTRACT_CHANGES.md; linux/os/README.md, "A test VM's stand-in for the website"):
+`DaemonOptions.testWebsite` comes from the systemd credential `cb.test.website` in `$CREDENTIALS_DIRECTORY` (the image's `camerabridged.service`
+imports it; `linux/os/test-vm.sh` hands it to every box it boots). It must be `http://` or `https://`, a host and maybe a port, and nothing else
+(`DaemonOptions.testWebsite(inCredentials:)`, internal); any other value stops the start with a `UsageError`, so a test that sets it wrongly fails
+and the real website is never called instead. The daemon hands it to the web interface (`WebConfiguration.website`) and logs it once. nil, every
+real box's case: the real website.
+
 ## Platforms
 
 - Linux: `BridgeEnvironment.linux(dataDirectory:)` (PlatformLinux). `--dev` keeps the engine on loopback and silent.

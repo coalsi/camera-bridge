@@ -12,7 +12,8 @@
 # Files, all root-only (/srv/system/tls is 0700; nginx's master process, which is root, reads the certificate and key; no other process can):
 #   fullchain.pem, privkey.pem   what the TLS front serves        host    the name they are for        lego/   lego's account and copies
 # status/tls.json: {state: none | working | ready | failed, message, host, notAfter, updatedAt}; no secret is in it.
-# /etc/camera-bridge/tls.conf may set ACME_SERVER (the CA's directory URL; the default is Let's Encrypt) and ACME_EMAIL.
+# /etc/camera-bridge/tls.conf may set ACME_SERVER (the CA's directory URL; the default is Let's Encrypt) and ACME_EMAIL. A test VM's credential
+# cb.test.website (use_test_website) puts its stand-in website in place of both the CA and the website.
 set -euo pipefail
 # (tests put their stand-ins for lego and curl in front with CB_TLS_TEST_PATH)
 export PATH=${CB_TLS_TEST_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}
@@ -105,6 +106,23 @@ install_certificate() { # install_certificate HOST: copy lego's files to where t
     mv -f "$TLS/.host.new" "$TLS/host"
 }
 
+# use_test_website: a test VM's stand-in for the Camera Bridge website (linux/os/test-vm.sh), named by the systemd credential cb.test.website
+# that the job's unit imports (camera-bridge-job@.service), such as http://10.0.2.2:18091. lego then asks the stand-in's ACME directory, which
+# gives no certificate, and the hook calls the stand-in's box API: a test never reaches Let's Encrypt or the real website. A real box has no
+# such credential and nothing changes. A value that is no plain web address (scheme, host, port) stops the job: never the real services instead.
+use_test_website() {
+    local file=${CREDENTIALS_DIRECTORY:-}/cb.test.website site port
+    [ -n "${CREDENTIALS_DIRECTORY:-}" ] && [ -e "$file" ] || return 0
+    site=$(cat "$file")
+    site=${site%/}
+    [[ $site =~ ^https?://[A-Za-z0-9.-]+(:([1-9][0-9]{0,4}))?$ ]] || cb_die "the credential cb.test.website is not a web address"
+    port=${BASH_REMATCH[2]}
+    [ -z "$port" ] || [ "$port" -le 65535 ] || cb_die "the credential cb.test.website is not a web address"
+    ACME_SERVER=$site/acme/directory
+    export CB_TLS_BASE=$site/api/v1/box
+    cb_log "a test VM: certificates are asked of the stand-in website $site, never of Let's Encrypt"
+}
+
 restart_front() {
     [ -n "$ROOT" ] && return 0
     # A reload reads the new certificate while the old workers finish what they serve (live views, the event stream, clip downloads); a
@@ -126,6 +144,7 @@ cmd_issue() {
     [[ "$name" =~ $NAME_RE ]] || cb_die "not a box name"
     [ "$host" = "$name.box.camera-bridge.app" ] || cb_die "not this box's secure address"
     [ -f "$keyfile" ] && head -n 1 "$keyfile" | grep -q '^-----BEGIN PRIVATE KEY-----$' || cb_die "no usable key"
+    use_test_website
 
     install -d -m 0700 "$TLS" "$TLS/lego"
     rm -f "$TLS/last-error"

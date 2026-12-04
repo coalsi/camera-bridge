@@ -21,7 +21,8 @@ import Testing
 
     private static let rows: [Row] = [
         Row(name: "H.264 main stream is ok", main: .h264(), checkID: "codec", expectedStatus: .ok),
-        Row(name: "HEVC main stream warns", main: .h264(encoding: "H265"), checkID: "codec", expectedStatus: .warning),
+        Row(name: "H.265 main stream is ok (kept, converted for HomeKit)", main: .h264(encoding: "H265"), checkID: "codec", expectedStatus: .ok),
+        Row(name: "MPEG-4 main stream warns", main: .h264(encoding: "MPEG4"), checkID: "codec", expectedStatus: .warning),
         Row(name: "4 s keyframe interval is ok", main: .h264(fps: 20, gov: 80), checkID: "keyframeInterval", expectedStatus: .ok),
         Row(name: "20 s keyframe interval is a problem", main: .h264(fps: 20, gov: 400), checkID: "keyframeInterval", expectedStatus: .problem),
         Row(name: "15-25 fps is ok", main: .h264(fps: 20), checkID: "frameRate", expectedStatus: .ok),
@@ -52,6 +53,18 @@ import Testing
         let report = HomeKitReadinessAdvisor.evaluate(vendor: .onvif, deviceInfo: nil, snapshot: snapshot(main: .h264()),
                                                        mainStreamFacts: MeasuredStreamFacts(hasBFrames: false))
         #expect(report.checks.first { $0.id == "bFrames" }?.status == .ok)
+    }
+
+    /// A camera's H.265 main stream stays (2026-12-03): set as "H265" or "H.265", or measured as "HEVC" while the settings say H.264, the
+    /// codec passes with nothing for the optimizer to change.
+    @Test func anH265MainStreamPassesWithNothingToFix() {
+        for (settings, measured) in [("H265", nil), ("H.265", nil), ("H264", "HEVC")] as [(String, String?)] {
+            let report = HomeKitReadinessAdvisor.evaluate(vendor: .hikvision, deviceInfo: nil, snapshot: snapshot(main: .h264(encoding: settings)),
+                                                           mainStreamFacts: measured.map { MeasuredStreamFacts(codec: $0) })
+            let check = report.checks.first { $0.id == "codec" }
+            #expect(check?.status == .ok, "\(settings) / \(measured ?? "not measured")")
+            if case .automatic = check?.fixMethod { Issue.record("no automatic codec fix for \(settings) / \(measured ?? "not measured")") }
+        }
     }
 
     @Test func goodSubStreamIsOK() {

@@ -130,10 +130,12 @@ import Testing
         }
     }
 
-    /// A keyframe showing band `index` (the `BandPicture` decoders read the index from the presentation time).
+    /// A keyframe showing band `index` (the `BandPicture` decoders read the index from the presentation time), stamped three a second:
+    /// about the pace the tests send them at. One 90 kHz tick apart, the hub measured 90,000 fps and the monitor replaced its first
+    /// decoder at the second frame.
     static func bandKeyframe(_ index: Int) -> MediaSample {
         .video(EncodedVideoFrame(format: VideoFormat(codec: .h264, width: 64, height: 64, parameterSets: []), nalUnits: [Data([0x65, 0])],
-                                 isKeyframe: true, pts: MediaTime(value: Int64(index), timescale: 90_000), wallClock: Date()))
+                                 isKeyframe: true, pts: MediaTime(value: Int64(index), timescale: 3), wallClock: Date()))
     }
 
     /// Review finding (W4 round 3): the stall check (pictures stopped while motion is on: the detector only releases motion
@@ -216,12 +218,13 @@ import Testing
         let codecs = BreakingBandCodecs(failIndex: 2)
         let monitor = SoftMotionMonitor(hub: hub, codecs: codecs, sensitivity: 1, router: router, cameraID: camera.id, log: Self.log)
         await monitor.start()
+        #expect(await eventually { await hub.subscriberCount == 1 }, "the monitor sees frame 0")
         for index in 0..<4 {
             await hub.ingest(Self.bandKeyframe(index))
             try await Task.sleep(for: .milliseconds(300))
         }
         let afterFailure = await monitor.analysed
-        #expect(afterFailure == 2, "pictures 0 and 1; 2 failed and broke the decoder")
+        #expect(afterFailure == 3, "pictures 0 and 1, then 3: picture 2 broke the decoder and the next keyframe started a new one")
         for index in 4..<8 {
             await hub.ingest(Self.bandKeyframe(index))
             try await Task.sleep(for: .milliseconds(300))
@@ -244,6 +247,7 @@ import Testing
         let codecs = SlowBandCodecs(slowIndex: 2, delay: .milliseconds(1_500))
         let monitor = SoftMotionMonitor(hub: hub, codecs: codecs, sensitivity: 1, router: router, cameraID: camera.id, log: Self.log)
         await monitor.start()
+        #expect(await eventually { await hub.subscriberCount == 1 }, "the monitor sees frame 0")
         let format = VideoFormat(codec: .h264, width: 64, height: 64, parameterSets: [])
         for index in 0..<3 {
             if index > 0 { try await Task.sleep(for: .milliseconds(400)) }   // past the 250 ms analysis interval
@@ -251,6 +255,8 @@ import Testing
                                                       pts: MediaTime(value: Int64(index), timescale: 90_000), wallClock: Date())))
         }
         #expect(await eventually(timeout: .seconds(5)) { codecs.slowStarted.value })
+        let beforeFrame2 = await monitor.analysed
+        #expect(beforeFrame2 == 2, "frames 0 and 1: frame 2 is the second hit, the one that starts motion")
         #expect(!codecs.slowFinished.value, "frame 2 is still decoding at the stop")
         await monitor.stop()
         let atStop = await monitor.analysed

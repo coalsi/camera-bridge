@@ -1481,8 +1481,7 @@ public final class BridgeEngine {
             }
 
             let planned = Self.plannedEncoderFixes(main: main, mainProfile: before.mainProfile, sub: sub, subProfile: before.subProfile,
-                                                   mainHasBFrames: beforeFacts?.main?.hasBFrames == true,
-                                                   mainMeasuredCodec: beforeFacts?.main?.codec, subMeasuredCodec: beforeFacts?.sub?.codec)
+                                                   mainHasBFrames: beforeFacts?.main?.hasBFrames == true, subMeasuredCodec: beforeFacts?.sub?.codec)
 
             // Each stream is changed through the first method that works (the camera's remembered one first) and read back.
             if !planned.isEmpty {
@@ -1542,13 +1541,15 @@ public final class BridgeEngine {
     }
 
     /// The HomeKit optimizer's encoder changes for a camera's two streams (`optimizeForHomeKit`, and the streams step of "Set up for Camera
-    /// Bridge"): the main stream H.264 at 15 to 25 fps, a keyframe every 2 seconds, 2 to 6 Mbit/s (8 for 4K: `HomeKitReadinessAdvisor.maximumMainBitrateKbps`), no B-frames; the sub stream H.264 at the
-    /// same rate and keyframe interval, 360 to 720 lines high. Empty when both are right already. Only H.264/H.265 streams are planned.
-    /// `mainMeasuredCodec` / `subMeasuredCodec` are the codecs the bridge really receives (`MeasuredStreamFacts.codec`, nil when not
-    /// measured): a camera whose settings say H.264 while it sends H.265 (a Jennov's ONVIF did) is planned as a codec change too.
+    /// Bridge"): the main stream at 15 to 25 fps, a keyframe every 2 seconds, 2 to 6 Mbit/s (8 for 4K: `HomeKitReadinessAdvisor.maximumMainBitrateKbps`), no B-frames,
+    /// in the codec it has; the sub stream H.264 at the same rate and keyframe interval, 360 to 720 lines high. Empty when both are right
+    /// already. Only H.264/H.265 streams are planned.
+    /// The main stream keeps H.265 (the owner's choice, 2026-12-03): Camera Bridge converts it for HomeKit, an H.265 stream is smaller, and
+    /// the box's graphics chip decodes H.265 at sizes where H.264 falls back to software (over 4096 wide). The sub stream, the one browsers
+    /// play live, is made H.264. `subMeasuredCodec` is the codec the bridge really receives on the sub stream (`MeasuredStreamFacts.codec`,
+    /// nil when not measured): a camera whose settings say H.264 while it sends H.265 (a Jennov's ONVIF did) is planned as a codec change too.
     static func plannedEncoderFixes(main: CameraVideoEncoderSettings?, mainProfile: CameraVideoProfile?, sub: CameraVideoEncoderSettings?,
-                                    subProfile: CameraVideoProfile?, mainHasBFrames: Bool, mainMeasuredCodec: String? = nil,
-                                    subMeasuredCodec: String? = nil) -> [PlannedEncoderFix] {
+                                    subProfile: CameraVideoProfile?, mainHasBFrames: Bool, subMeasuredCodec: String? = nil) -> [PlannedEncoderFix] {
         var planned: [PlannedEncoderFix] = []
         // Only streams: a JPEG/MJPEG encoder (a camera's snapshot profile) is never planned or written as one.
         let main = main.flatMap { CameraSettingsService.isStreamCodec($0.encoding) ? $0 : nil }
@@ -1561,8 +1562,6 @@ public final class BridgeEngine {
             let targetGOP = max(1, Int((targetFPS * 2).rounded()))
             let maxBitrate = HomeKitReadinessAdvisor.maximumMainBitrateKbps(width: main.resolution?.width, height: main.resolution?.height)
             let targetBitrate = main.bitrate.map { min(maxBitrate, max(2000, $0)) } ?? 4096
-            let h264Offered = options.isEmpty || options.contains { Self.isH264($0.encoding) }
-            let needsCodec = (!Self.isH264(main.encoding) || mainMeasuredCodec.map { !Self.isH264($0) } == true) && h264Offered
             let needsGOP = main.iFrameInterval != targetGOP
             let baseline = current?.h264ProfilesSupported.first { $0.lowercased().hasPrefix("base") }
             let needsBFrames = mainHasBFrames && Self.isH264(main.encoding) && baseline != nil
@@ -1571,18 +1570,15 @@ public final class BridgeEngine {
             // 5 % above the cap is left alone: cameras take only some values (a 4K PTZ at 8.2 Mbit/s refused 8.0), and that little more
             // costs nothing.
             let needsBitrate = main.bitrate.map { !(2000...(maxBitrate + maxBitrate / 20)).contains($0) } ?? false
-            if needsCodec || needsGOP || needsBFrames || needsFPS || needsBitrate {
+            if needsGOP || needsBFrames || needsFPS || needsBitrate {
                 var fixed = main
                 var fixes: [String] = []
-                if needsCodec { fixed.encoding = "H264"; fixes.append("codec") }
                 if needsGOP { fixed.iFrameInterval = targetGOP; fixes.append("keyframeInterval") }
                 if needsBFrames { fixed.h264Profile = baseline; fixes.append("bFrames") }
                 if needsFPS { fixed.frameRate = targetFPS; fixes.append("frameRate") }
                 if needsBitrate { fixed.bitrate = targetBitrate; fixes.append("bitrate") }
-                // A camera that already reports H.264 while it sends something else gets the codec written anyway.
                 planned.append(PlannedEncoderFix(isSub: false, before: main, options: options, fixes: fixes,
-                                                 edit: CameraEncoderEdit(isSub: false, desired: fixed, options: options,
-                                                                         rewriteCodec: needsCodec && Self.isH264(main.encoding))))
+                                                 edit: CameraEncoderEdit(isSub: false, desired: fixed, options: options)))
             }
         }
         if let sub {

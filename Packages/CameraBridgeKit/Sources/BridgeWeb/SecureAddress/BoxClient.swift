@@ -51,7 +51,8 @@ final class BoxClient: Sendable {
 
     struct Registration: Equatable, Sendable { var name: String; var host: String }
 
-    private let base: URL
+    /// Where the calls go: `defaultBase`, or a test VM's stand-in (`apiBase(website:)`).
+    let base: URL
     private let transport: any BoxTransport
     private let now: @Sendable () -> Date
     private let lastTimestamp: Mutex<Int64>
@@ -64,6 +65,9 @@ final class BoxClient: Sendable {
         self.now = now
         self.lastTimestamp = Mutex(lastTimestamp)
     }
+
+    /// The box API of `website` (scheme, host and port), laid out as the real website's (`defaultBase`): `<website>/api/v1/box/`.
+    static func apiBase(website: URL) -> URL { website.appending(path: "api/v1/box/", directoryHint: .isDirectory) }
 
     /// The last timestamp sent (kept in the state so a restart never goes backwards).
     var lastSentTimestamp: Int64 { lastTimestamp.withLock { $0 } }

@@ -29,14 +29,19 @@
 #   --leave-running    for debugging: after the selected tests leave the VM running and print the ssh command (stop it with kill)
 #
 # The VM gets an SSH key through a systemd credential (SMBIOS / fw_cfg), which the image turns into "SSH enabled".
+# Every boot also gets the credential cb.test.website: the address of a stand-in for the Camera Bridge website that this script runs on this
+# computer (127.0.0.1:18091, which the VM reaches as 10.0.2.2; start_website). The box's secure address and Away from home call it instead of
+# www.camera-bridge.app, and its certificate job asks the stand-in's ACME directory, which gives no certificate, instead of Let's Encrypt. A test
+# VM never registers at the real website and never asks for a real certificate (images from before 2026-11-13 ignore the credential).
 # Exit status 0 only if every selected test passed.
 # shellcheck disable=SC2001,SC2012,SC2015,SC2016,SC2029,SC2054
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 image="" arch="" disk_size=32G cpus=2 seed_files=2000 burst_from=auto tests="" update_dir="" broken_dir="" boot_timeout="" work="" keep=0 leave=0
-http_port=18080 ssh_port=12222 api_port=18090
+http_port=18080 ssh_port=12222 api_port=18090 website_port=18091
 box_web_port=80   # the port the daemon listens on inside the box (http_port on the host is forwarded to it)
+website_url="http://10.0.2.2:$website_port"   # the stand-in website as the box reaches it (QEMU's address for this computer)
 
 while [ $# -gt 0 ]; do
     case $1 in
@@ -67,7 +72,7 @@ fi
 [ -n "$tests" ] || tests="boot,ssh-off,system,persist,rescue,daemon,nvr,nvr-archive,nvr-faults,requests,away,factory-reset,wifi,recording-drive,installer,install-boot"
 case $seed_files in ''|*[!0-9]*) die "--seed-files must be a number" ;; esac
 case $cpus in ''|*[!0-9]*) die "--cpus must be a number" ;; esac
-for tool in qemu-img curl ssh ssh-keygen; do command -v "$tool" >/dev/null || die "$tool is required"; done
+for tool in qemu-img curl ssh ssh-keygen python3; do command -v "$tool" >/dev/null || die "$tool is required"; done
 
 host_os=$(uname -s)
 host_arch=$(uname -m)
@@ -116,10 +121,11 @@ mkdir -p "$work"
 work=$(cd "$work" && pwd)
 # Only ever remove files this script itself creates (the folder may have been given by the user).
 rm -f "$work"/disk.raw "$work"/target.raw "$work"/vars.fd "$work"/id_ed25519 "$work"/id_ed25519.pub "$work"/cred.txt \
-    "$work"/serial.log "$work"/qemu.log "$work"/status.json
+    "$work"/serial.log "$work"/qemu.log "$work"/status.json "$work"/website.py "$work"/website.log
 rm -rf "$work"/nvr
 qemu_pid=""
 api_pid=""
+website_pid=""
 ctl_path="/tmp/cbvm-$$.ctl"   # kept short: unix socket paths are limited to ~100 characters
 kill_qemu_pidfile() {
     # the pid file is the authority: qemu_pid can be stale after a failed restart
@@ -139,6 +145,7 @@ cleanup() {
     [ -z "$qemu_pid" ] || kill "$qemu_pid" 2>/dev/null || true
     kill_qemu_pidfile
     [ -z "$api_pid" ] || kill "$api_pid" 2>/dev/null || true
+    [ -z "$website_pid" ] || kill "$website_pid" 2>/dev/null || true
     if [ "$keep" -eq 0 ]; then rm -rf "$work"; else echo "kept: $work"; fi
 }
 trap cleanup EXIT
@@ -146,6 +153,7 @@ trap cleanup EXIT
 # A VM left over from an earlier run would answer on our forwarded ports and make every result meaningless.
 if curl -s --max-time 2 -o /dev/null "http://127.0.0.1:$http_port/"; then die "something already answers on port $http_port (a leftover VM? stop it first)"; fi
 if (exec 3<>"/dev/tcp/127.0.0.1/$ssh_port") 2>/dev/null; then die "something already listens on port $ssh_port (a leftover VM? stop it first)"; fi
+if (exec 3<>"/dev/tcp/127.0.0.1/$website_port") 2>/dev/null; then die "something already listens on port $website_port (a leftover stand-in website? stop it first)"; fi
 
 echo "==> preparing the disk ($disk_size)"
 case $image in
@@ -165,9 +173,10 @@ fresh_vars() {
     if [ -n "$fw_vars_template" ]; then cp "$fw_vars_template" "$work/vars.fd"; else dd if=/dev/zero of="$work/vars.fd" bs=1m count=64 2>/dev/null || dd if=/dev/zero of="$work/vars.fd" bs=1M count=64 2>/dev/null; fi
 }
 
-# start_vm CREDENTIALS(yes|no) DISK...   (disks are raw files; the first is the boot disk)
+# start_vm SSH(yes|no) DISK...   (disks are raw files; the first is the boot disk). Every boot gets the credential cb.test.website (the stand-in
+# website, start_website); yes adds the SSH key's credential.
 start_vm() {
-    local creds=$1; shift
+    local ssh_key=$1; shift
     local args=() i=0 d
     case $arch in
         amd64) args+=(-machine "q35,accel=$accel" -cpu max) ;;
@@ -182,10 +191,14 @@ start_vm() {
     done
     args+=(-netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$http_port-:80,hostfwd=tcp:127.0.0.1:$ssh_port-:22" -device virtio-net-pci,netdev=net0)
     args+=(-device virtio-rng-pci)
-    if [ "$creds" = yes ]; then
-        args+=(-smbios "type=11,value=io.systemd.credential:cb.ssh.authorized_keys=$(cat "$work/id_ed25519.pub")")
+    # Both ways a VM hands systemd a credential, as for the SSH key: SMBIOS type 11 strings (one -smbios type=11 option holds them all) and fw_cfg.
+    local smbios="type=11,value=io.systemd.credential:cb.test.website=$website_url"
+    args+=(-fw_cfg "name=opt/io.systemd.credentials/cb.test.website,string=$website_url")
+    if [ "$ssh_key" = yes ]; then
+        smbios+=",value=io.systemd.credential:cb.ssh.authorized_keys=$(cat "$work/id_ed25519.pub")"
         args+=(-fw_cfg "name=opt/io.systemd.credentials/cb.ssh.authorized_keys,file=$work/cred.txt")
     fi
+    args+=(-smbios "$smbios")
     : >"$work/serial.log"
     rm -f "$work/qemu.pid"
     "$qemu" "${args[@]}" -pidfile "$work/qemu.pid" >"$work/qemu.log" 2>&1 &
@@ -256,6 +269,229 @@ wait_ssh() {
 }
 
 dump_serial() { echo "  --- last serial output ---"; tail -40 "$work/serial.log" | sed 's/^/  | /'; }
+
+# --- the stand-in website -------------------------------------------------------------------------------------------------------
+# start_website: a stand-in for the Camera Bridge website on 127.0.0.1:$website_port, which every box this script boots is told to call instead
+# of the real one (start_vm: the credential cb.test.website). It answers the box API as the real website does (CameraBridge-web, src/lib/box):
+# register hands out the names vmtest1, vmtest2, ... under box.camera-bridge.app, and address, acme and away take any call that carries the three
+# signature headers of a name it handed out; signatures are not checked (the Swift tests and test-tls.sh check them). Its ACME directory, which
+# lego asks in place of Let's Encrypt's, answers 503: no certificate is ever made. Every call is a line of JSON in $work/website.log: method,
+# path, the name and timestamp headers, the signature's length (never the signature), the body (a public key or an address), the status and the
+# answer.
+start_website() {
+    cat >"$work/website.py" <<'PY'
+import http.server, json, sys, threading, time
+LOG, PORT = sys.argv[1], int(sys.argv[2])
+BOX = ".box.camera-bridge.app"
+lock = threading.Lock()
+names, labels = {}, {}   # public key -> name, name -> away label
+
+def route(method, path, name, stamp, signature, body):
+    if path == "/health":
+        return 200, {"ok": True}
+    if path.startswith("/acme/"):
+        return 503, {"type": "urn:ietf:params:acme:error:serverInternal", "status": 503, "detail": "a test VM's stand-in for the website gives no certificates"}
+    if not path.startswith("/api/v1/box/"):
+        return 404, {"error": "Not found."}
+    endpoint = path[len("/api/v1/box/"):]
+    if (method, endpoint) == ("POST", "register"):
+        key = body.get("publicKey") if isinstance(body, dict) else None
+        if not isinstance(key, str) or not key:
+            return 400, {"error": "A public key is required."}
+        if key in names:
+            return 200, {"name": names[key], "host": names[key] + BOX}
+        names[key] = "vmtest%d" % (len(names) + 1)
+        return 201, {"name": names[key], "host": names[key] + BOX}
+    if not (name and stamp and stamp.isdigit() and signature):
+        return 401, {"error": "Missing or malformed X-CB-Name, X-CB-Timestamp or X-CB-Signature."}
+    if name not in names.values():
+        return 401, {"error": "Signature not accepted."}
+    if (method, endpoint) == ("POST", "address"):
+        return 200, {"host": name + BOX, "type": "A", "ip": body.get("ip") if isinstance(body, dict) else None}
+    if endpoint == "acme" and method in ("POST", "DELETE"):
+        return 200, {"ok": True}
+    if (method, endpoint) == ("POST", "away"):
+        labels.setdefault(name, "vmtestaway%010d" % (len(labels) + 1))
+        return 200, {"name": labels[name] + ".away.camera-bridge.app"}
+    if (method, endpoint) == ("DELETE", "away"):
+        return 200, {"ok": True}
+    return 404, {"error": "Not found."}
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def handle_any(self):
+        path = self.path.split("?")[0]
+        size = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(size) if size > 0 else b""
+        try:
+            body = json.loads(raw) if raw else None
+        except ValueError:
+            body = raw.decode("utf-8", "replace")
+        name, stamp, signature = (self.headers.get(h) for h in ("X-CB-Name", "X-CB-Timestamp", "X-CB-Signature"))
+        with lock:
+            code, answer = route(self.command, path, name, stamp, signature, body)
+            with open(LOG, "a") as log:
+                log.write(json.dumps({"at": round(time.time(), 3), "method": self.command, "path": path, "name": name, "timestamp": stamp,
+                                      "signatureLength": len(signature or ""), "body": body, "status": code, "answer": answer}) + "\n")
+        data = json.dumps(answer).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/problem+json" if path.startswith("/acme/") else "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_POST = do_DELETE = do_PUT = do_PATCH = handle_any
+
+http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+PY
+    : >"$work/website.log"
+    python3 -I "$work/website.py" "$work/website.log" "$website_port" >"$work/website.err" 2>&1 &
+    website_pid=$!
+    local n
+    for ((n = 0; n < 50; n++)); do
+        if curl -fsS --max-time 2 -o /dev/null "http://127.0.0.1:$website_port/health" 2>/dev/null; then return 0; fi
+        kill -0 "$website_pid" 2>/dev/null || break
+        sleep 0.2
+    done
+    cat "$work/website.err" >&2 2>/dev/null || true
+    return 1
+}
+
+# website_checks: the stand-in website from the daemon's side (start_website), in the daemon test: only the real daemon calls the website. On its
+# first boot the box registered with the stand-in and told it its address; here the page's "Try again" asks for a certificate at once, which the
+# tls-obtain job asks of the stand-in's ACME directory (lego) and does not get. The stand-in's log shows the calls, the box's files what it made
+# of the answers.
+website_checks() {
+    local out ipv4 before n
+    ssh_has 'journalctl -b -u camerabridged --no-pager -o cat' "a test VM: the secure address and Away from home call the stand-in website ${website_url//./\\.}, never www\\.camera-bridge\\.app" \
+        && ok "the daemon took the credential cb.test.website: it calls the stand-in website $website_url, never www.camera-bridge.app" \
+        || no "the daemon does not name the stand-in website: the credential cb.test.website did not reach it"
+    ipv4=$(ssh_run "ip -4 -o addr show scope global | awk '{split(\$4, a, \"/\"); print a[1]; exit}'" 2>/dev/null || true)
+    cat >"$work/website-client.py" <<'PY'
+import http.cookiejar, json, sys, urllib.error, urllib.request
+port, password = sys.argv[1], sys.argv[2]
+base = "http://127.0.0.1:%s" % port
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+csrf = ""
+def call(method, path, body=None):
+    headers = {"Origin": base, "X-CSRF-Token": csrf}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    try:
+        with opener.open(urllib.request.Request(base + path, data=data, headers=headers, method=method), timeout=100) as r:
+            code, raw = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        code, raw = e.code, e.read()
+    try:
+        return code, json.loads(raw or b"{}")
+    except ValueError:
+        return code, {}
+code, info = call("GET", "/api/v1/session")
+how = "setup" if info.get("setupRequired") else "login"
+code, answer = call("POST", "/api/v1/auth/" + how, {"password": password})
+csrf = answer.get("csrfToken", "")
+print("signin", how, code)
+def show(label, code, report):
+    print(label, code, report.get("available"), report.get("enabled"), report.get("host") or "-", report.get("address") or "-")
+show("report", *call("GET", "/api/v1/system/secure-address"))
+show("retry", *call("POST", "/api/v1/system/secure-address/retry", {}))
+PY
+    ensure_admin_pw   # the same password as the daemon test's own client and the nvr tests
+    before=$(website_count GET /acme/directory)
+    out=$(python3 -I "$work/website-client.py" "$http_port" "$admin_pw" 2>&1 || true)
+    echo "$out" | sed 's/^/        /'
+    grep -Eq '^signin (setup 201|login 200)$' <<<"$out" || { no "the page's client could not sign in: $(grep '^signin' <<<"$out" || echo "$out" | tail -n 1)"; return; }
+    grep -Eq "^report 200 True True vmtest[0-9]+\\.box\\.camera-bridge\\.app ${ipv4//./\\.}$" <<<"$out" \
+        && ok "the page's secure address: on, with the name the stand-in gave (vmtest…) and the box's address $ipv4" \
+        || no "the page's secure address is not the stand-in's name and the box's address $ipv4: $(grep '^report' <<<"$out" || true)"
+    grep -q '^retry 200 ' <<<"$out" && ok "the page's Try again was answered" || no "the page's Try again was not answered: $(grep '^retry' <<<"$out" || true)"
+    for ((n = 0; n < 30; n++)); do
+        [ "$(website_count GET /acme/directory)" -gt "$before" ] && break
+        sleep 2
+    done
+    [ "$(website_count GET /acme/directory)" -gt "$before" ] && ok "the certificate job asked the stand-in's ACME directory (lego), not Let's Encrypt" \
+        || no "after Try again, no certificate job asked the stand-in's ACME directory within 60 s"
+    for ((n = 0; n < 15; n++)); do ssh_has 'jq -r .state /run/camera-bridge/status/tls.json' '^failed$' && break; sleep 2; done
+    out=$(ssh_run 'jq -c "[.state, .host]" /run/camera-bridge/status/tls.json; ls -A /srv/system/tls 2>/dev/null | grep -Ec "^(host|fullchain\.pem|privkey\.pem)$"; journalctl --merge -t cb-tls --no-pager -o cat' 2>&1 || true)
+    [ "$(sed -n 1p <<<"$out")" = '["failed",null]' ] && [ "$(sed -n 2p <<<"$out")" = 0 ] && ok "no certificate: tls.json says failed, and the TLS front has no certificate, key or name" \
+        || no "the box's certificate is not as a test box's should be: $(head -n 2 <<<"$out" | tr '\n' ' ')"
+    grep -q "a test VM: certificates are asked of the stand-in website $website_url, never of Let's Encrypt" <<<"$out" && ! grep -q 'letsencrypt\.org' <<<"$out" \
+        && ok "cb-tls took the credential too, and Let's Encrypt's address is nowhere in its log" || no "cb-tls did not use the stand-in, or its log names letsencrypt.org"
+    # lego keeps an account folder per ACME server it ever spoke to (named after the server's host and port), kept across boots until a factory
+    # reset: every certificate try of this box since its first boot, the ones before this test's Try again included.
+    out=$(ssh_run 'ls /srv/system/tls/lego/accounts 2>&1 | paste -sd " " -' 2>&1 || true)
+    [ "$out" = "10.0.2.2_$website_port" ] && ok "lego has an account with the stand-in alone ($out): no try of this box ever reached Let's Encrypt" \
+        || no "lego's accounts on the box: $out (only 10.0.2.2_$website_port, the stand-in, is allowed)"
+    # What the stand-in was asked, in order: register first (a public key), then the box's address signed with the name it was given, every signed
+    # call's timestamp above the one before, and every answer a success but the ACME directory's.
+    out=$(python3 -I - "$work/website.log" "$ipv4" <<'PY'
+import json, re, sys
+calls = []
+for line in open(sys.argv[1]):
+    try:
+        calls.append(json.loads(line)) if line.endswith("\n") else None   # a line still being written is left for the next look
+    except ValueError:
+        pass
+ipv4 = sys.argv[2]
+box = [c for c in calls if c["path"].startswith("/api/v1/box/")]
+def fail(why):
+    print(why)
+    sys.exit()
+if not box or (box[0]["method"], box[0]["path"]) != ("POST", "/api/v1/box/register"):
+    fail("the first call was not POST register: %s" % [(c["method"], c["path"]) for c in box[:3]])
+first = box[0]
+if not re.fullmatch(r"[A-Za-z0-9+/]{43}=", str((first.get("body") or {}).get("publicKey"))):
+    fail("register did not send a 32-byte public key in base64: %s" % first.get("body"))
+name = (first.get("answer") or {}).get("name")
+if first["status"] != 201 or not name:
+    fail("register was answered %s %s" % (first["status"], first.get("answer")))
+sent = [c for c in box if c["method"] == "POST" and c["path"] == "/api/v1/box/address" and c["name"] == name]
+if not sent:
+    fail("the box never sent its address signed as %s" % name)
+if (sent[0].get("body") or {}).get("ip") != ipv4 or sent[0]["signatureLength"] != 88 or not (sent[0]["timestamp"] or "").isdigit():
+    fail("the address call: ip %s, signature of %s characters, timestamp %s" % ((sent[0].get("body") or {}).get("ip"), sent[0]["signatureLength"], sent[0]["timestamp"]))
+last = {}
+for c in box:
+    if c["name"]:
+        stamp = int(c["timestamp"] or 0)
+        if stamp <= last.get(c["name"], 0):
+            fail("a signed call's timestamp did not rise: %s %s" % (c["method"], c["path"]))
+        last[c["name"]] = stamp
+bad = [(c["method"], c["path"], c["status"]) for c in calls if c["path"] != "/health" and not c["path"].startswith("/acme/") and not 200 <= c["status"] < 300]
+if bad:
+    fail("calls the stand-in refused: %s" % bad)
+print("yes %s %d" % (name, len(box)))
+PY
+)
+    case $out in
+        "yes "*) read -r _ n before <<<"$out"
+                 ok "the stand-in's log: register with a public key ($n), then the address $ipv4 signed as $n, timestamps rising, and a success for each of the box's $before calls" ;;
+        *) no "the box's calls to the stand-in website: $out" ;;
+    esac
+    out=$(ssh_run 'jq -c "[.name, .host, .address]" /var/lib/camera-bridge/secure-address.json' 2>&1 || true)
+    [[ $out =~ ^\[\"(vmtest[0-9]+)\",\"vmtest[0-9]+\.box\.camera-bridge\.app\",\"([0-9.]+)\"\]$ ]] && [ "${BASH_REMATCH[2]}" = "$ipv4" ] \
+        && [ "$out" = "[\"${BASH_REMATCH[1]}\",\"${BASH_REMATCH[1]}.box.camera-bridge.app\",\"$ipv4\"]" ] \
+        && ok "the box keeps the stand-in's name and host and the address it sent (secure-address.json)" || no "secure-address.json holds: $out"
+}
+
+# website_count METHOD PATH: how many such calls the stand-in website has logged.
+website_count() {
+    python3 -I - "$work/website.log" "$1" "$2" <<'PY'
+import json, sys
+n = 0
+for line in open(sys.argv[1]):
+    try:
+        call = json.loads(line) if line.endswith("\n") else {}   # a line still being written is left for the next look
+    except ValueError:
+        call = {}
+    n += call.get("method") == sys.argv[2] and call.get("path") == sys.argv[3]
+print(n)
+PY
+}
 
 # ssh_why: when SSH does not answer, says which part is missing. QEMU's port forward always accepts, then: a banner means sshd runs (so it
 # is the key), a quick close means nothing listens on 22 (sshd did not start), and silence means the firewall drops it (port 22 not open).
@@ -473,13 +709,20 @@ away_restarted() {
 # away_reload_mark UNIT: the process id of UNIT's last ExecReload= run as systemd records it (0 before the first one).
 away_reload_mark() { ssh_run "systemctl show -p ExecReload --value $1 | sed -n 's/.* pid=\\([0-9]*\\) .*/\\1/p'" 2>/dev/null || true; }
 
-# away_reloaded UNIT MARK: waits up to 15 s for UNIT's ExecReload= to have run since MARK (away_reload_mark) and to have ended well.
+# away_reload_record UNIT: the pid, code and status of UNIT's last ExecReload= run, for a failure's message.
+away_reload_record() { ssh_run "systemctl show -p ExecReload --value $1" 2>/dev/null | grep -oE 'pid=[0-9]+ ; code=[^ ]+ ; status=[^ ]+' | head -n 1 || true; }
+
+# away_reloaded UNIT MARK: waits up to 15 s for UNIT's ExecReload= to have run since MARK (away_reload_mark) and to have ended, then says
+# whether it ended well. systemd records the run's pid when it starts and its code (exited, killed or dumped) only when it ends. A reload that
+# nftables.service passes on (ReloadPropagatedFrom=) starts only once the firewall's own reload has ended, which is when systemctl returns:
+# camera-bridge-away.service's run may still be going (code=(null)) when its pid first shows.
 away_reloaded() {
-    local n mark
+    local n record mark
     for ((n = 0; n < 15; n++)); do
-        mark=$(away_reload_mark "$1")
-        if [ -n "$2" ] && [ -n "$mark" ] && [ "$mark" != 0 ] && [ "$mark" != "$2" ]; then
-            ssh_has "systemctl show -p ExecReload --value $1" ' code=exited ; status=0[/ ]'
+        record=$(ssh_run "systemctl show -p ExecReload --value $1" 2>/dev/null || true)
+        mark=$(sed -n 's/.* pid=\([0-9]*\) .*/\1/p' <<<"$record")
+        if [ -n "$2" ] && [ -n "$mark" ] && [ "$mark" != 0 ] && [ "$mark" != "$2" ] && grep -Eq ' code=(exited|killed|dumped) ' <<<"$record"; then
+            grep -Eq ' code=exited ; status=0[/ ]' <<<"$record"
             return
         fi
         sleep 1
@@ -738,12 +981,13 @@ EOS
     fi
     away_peer_as b && away_ping && ok "B's ping through the tunnel is answered after the firewall's restart" || no "B's ping through the tunnel is not answered after the firewall's restart"
     # A reload of the firewall loads its rules again too, which empties away_port, and camera-bridge-away.service follows it
-    # (ReloadPropagatedFrom=nftables.service) with cb-away apply. systemd's record of both units' last ExecReload= run must change.
+    # (ReloadPropagatedFrom=nftables.service) with cb-away apply. systemd's record of both units' last ExecReload= run must change, and both
+    # runs must end well (camera-bridge-away.service's may still be going when systemctl returns: away_reloaded waits for its end).
     mark_nft=$(away_reload_mark nftables.service) mark_away=$(away_reload_mark camera-bridge-away.service)
     if ! out=$(away_firewall reload nftables.service); then
         no "systemctl reload nftables.service failed: $out"
     elif ! away_reloaded nftables.service "$mark_nft" || ! away_reloaded camera-bridge-away.service "$mark_away"; then
-        no "a reload of the firewall did not run the ExecReload= of nftables.service and camera-bridge-away.service (marks ${mark_nft:-?} and ${mark_away:-?})"
+        no "a reload of the firewall did not run the ExecReload= of nftables.service and camera-bridge-away.service to a good end within 15 s (pids before: ${mark_nft:-?} and ${mark_away:-?}; now: $(away_reload_record nftables.service) and $(away_reload_record camera-bridge-away.service))"
     elif away_wait 15 'nft list set inet camera_bridge away_port' 'elements = \{ 51820 \}' && away_peer_as b && away_ping; then
         ok "a reload of the firewall, which camera-bridge-away.service followed, left 51820 in away_port, and B's ping is answered"
     else
@@ -836,10 +1080,11 @@ EOS
 }
 
 # away_block_websites: while the card is turned on and off, the box reaches no web server on the internet. Turning Away from home off asks the
-# Camera Bridge website to delete the box's away record, and a test VM's secure address registers there by itself when it can. So a throw-away
-# table, cb_away_test, answers every connection the box opens to TCP 443 outside the private, link-local and loopback ranges with a reset: the
-# call fails at once and stays owed, and the factory reset after this test erases the debt. It matches nothing that leaves through lo (the
-# box's own 443) and no other port (SSH). A timer on the box deletes the table after 10 minutes should this script never get to it.
+# website to delete the box's away record; a box this script boots asks the stand-in (start_website, at 10.0.2.2:$website_port, which the
+# table lets through), and the table is the second guard, for an image that would ignore the credential cb.test.website. A throw-away table,
+# cb_away_test, answers every connection the box opens to TCP 443 outside the private, link-local and loopback ranges with a reset: such a call
+# fails at once and stays owed, and the factory reset after this test erases the debt. It matches nothing that leaves through lo (the box's own
+# 443) and no other port (SSH). A timer on the box deletes the table after 10 minutes should this script never get to it.
 away_block_websites() {
     local out
     out=$(away_script <<'EOS'
@@ -1183,6 +1428,8 @@ run_update_test() {
 }
 
 # ============================================================================================================================
+start_website || die "the stand-in website did not start on 127.0.0.1:$website_port"
+echo "==> the stand-in website answers on 127.0.0.1:$website_port; every boot is told to call it ($website_url), never www.camera-bridge.app"
 echo "==> boot 1: first boot, no SSH credential"
 fresh_vars
 start_vm no "$work/disk.raw"
@@ -1439,6 +1686,7 @@ except Exception as error:
 ' <<<"$resolved" 2>&1 || true)
         echo "        avahi: $announced"
         [ -n "${viewer_id:-}" ] && [ "$announced" = "80 $viewer_id Camera Bridge ${viewer_version:-} 1" ] && ok "avahi resolves _camera-bridge._tcp on port 80 with the id GET viewer gives, name Camera Bridge, v and api=1" || no "avahi does not resolve _camera-bridge._tcp as announced (${announced:-nothing}; ssh said: $(echo "$resolved" | head -c 200))"
+        website_checks
         ssh_has 'journalctl -u camerabridged --no-pager -o cat' 'Sandbox|denied|Operation not permitted' && no "the daemon logged a sandbox or permission problem" || ok "no sandbox or permission errors in the daemon's log"
     fi
 fi

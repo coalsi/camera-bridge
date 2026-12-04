@@ -253,21 +253,13 @@ final class LinuxTCPConnection: TCPConnection {
         throw failure
     }
 
-    private typealias ResolvedAddress = (storage: sockaddr_storage, length: socklen_t, family: Int32)
+    private typealias ResolvedAddress = NameLookups.Resolved
 
-    /// Numeric addresses are used as they are; a name is looked up off the cooperative pool, within `timeout`.
+    /// Numeric addresses are used as they are; a name is looked up off the cooperative pool, within `timeout` (`NameLookups`).
     private static func resolve(_ host: String, port: UInt16, timeout: Duration) async throws -> [ResolvedAddress] {
         let bare = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
         if let numeric = SocketAddresses.numeric(host: bare, port: port) { return [numeric] }
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[ResolvedAddress], any Error>) in
-            let once = ResumeOnce(continuation)
-            DispatchQueue.global(qos: .userInitiated).async {
-                once.resume(with: .success(SocketAddresses.resolve(host: bare, port: port)))
-            }
-            SocketDescriptor.queue.asyncAfter(deadline: .now() + SocketDescriptor.dispatchInterval(timeout)) {
-                once.resume(with: .failure(TransportError.timedOut))
-            }
-        }
+        return try await NameLookups.shared.lookup(bare, port: port, timeout: timeout)
     }
 
     private static func attempt(_ address: ResolvedAddress, timeout: Duration) async throws -> LinuxTCPConnection {

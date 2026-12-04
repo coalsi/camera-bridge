@@ -54,6 +54,9 @@ import Testing
     /// as many as the cores, shared with every other such queue and with Swift concurrency's tasks of the same priority, and libdispatch adds one a
     /// second past that: run there, each hung read beyond the cores waited a second for a thread and these two waited behind them, as the box's own
     /// reads waited behind the archive's.
+    ///
+    /// The two times are checked on Linux only (review M2, Nov 11): on a Mac the kernel adds a thread when one blocks and Swift tasks have a pool of
+    /// their own, so the old queue passed there too, and a loaded parallel run has held up the cooperative pool's hops for longer than 3 s.
     @Test func hungReadsHoldUpNoOtherReadAndNoTask() async throws {
         let hung = ProcessInfo.processInfo.processorCount + 6
         let stuck = ArchiveReadQueue(width: hung, deadline: .seconds(30))
@@ -67,9 +70,34 @@ import Testing
         let other = ArchiveReadQueue(width: 1, deadline: .seconds(30))
         async let read = other.run { asked.duration(to: .now) }
         async let task = Task(priority: .userInitiated) { asked.duration(to: .now) }.value
-        #expect(try await read < .seconds(3), "a read of another queue")
-        #expect(await task < .seconds(3), "a task of the reads' priority")
+        let (readWaited, taskWaited) = (try await read, await task)
+        #if os(Linux)
+        #expect(readWaited < .seconds(3), "a read of another queue")
+        #expect(taskWaited < .seconds(3), "a task of the reads' priority")
+        #else
+        _ = (readWaited, taskWaited)
+        #endif
         #expect(await eventually(timeout: archiveStorePatience) { running.value == hung }, "every hung read is running: \(running.value) of \(hung)")
+    }
+
+    /// Review M4 (Nov 11): a read whose caller was cancelled while it waited for a slot stayed in the queue; it ran later for nobody, ahead of the
+    /// reads that still wanted an answer, and held a slot while it did (with the archive drive hung, until a slot came free).
+    @Test func aReadWhoseCallerIsCancelledWhileItWaitsLeavesTheQueueAndNeverRuns() async throws {
+        let queue = ArchiveReadQueue(width: 1, deadline: .seconds(30))
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let stuck = Task { try await queue.run { gate.wait(); return 1 } }
+        #expect(await eventually(timeout: archiveStorePatience) { queue.load.running == 1 })
+        let ran = Box(false)
+        let waiting = Task { try await queue.run { ran.set(true); return 2 } }
+        #expect(await eventually(timeout: archiveStorePatience) { queue.load.waiting == 1 })
+        waiting.cancel()
+        await #expect(throws: CancellationError.self) { try await waiting.value }
+        #expect(await eventually(timeout: .seconds(3)) { queue.load.waiting == 0 }, "it left the queue: \(queue.load)")
+        gate.signal()
+        #expect(try await stuck.value == 1)
+        #expect(await eventually(timeout: archiveStorePatience) { queue.load.running == 0 && queue.load.waiting == 0 })
+        #expect(!ran.value, "a read nobody waits for any more never runs")
     }
 
     @Test func errorsOfTheWorkPassThrough() async {
@@ -127,6 +155,39 @@ import Testing
         #expect(try cache.read(segment: "a", url: url, offset: 295, count: 20) == Data((295..<300).map { UInt8($0 % 251) }))
         try FileManager.default.removeItem(at: url)
         #expect(try cache.read(segment: "a", url: url, offset: 295, count: 20) == Data((295..<300).map { UInt8($0 % 251) }), "short at the end, the file unlinked: what the open handle has")
+    }
+
+    /// `work` on a thread of its own (it blocks), awaited without holding a thread of the cooperative pool.
+    static func onOwnThread<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in Thread { continuation.resume(returning: work()) }.start() }
+    }
+
+    /// Review M5 (Nov 11): closing a handle waited for a read in progress on it (the read held the handle's lock across the blocking I/O), so `stop()`,
+    /// the archive monitor's "the drive went away" and the retention sweep waited for a read hung in a drive that stopped answering, holding a
+    /// cooperative thread meanwhile. A handle closed during a read is now closed by that read, when it returns.
+    @Test(.timeLimit(.minutes(1))) func closingHandlesNeverWaitsForAReadInProgress() async throws {
+        let directory = try TemporaryDirectory()
+        defer { directory.remove() }
+        let url = try Self.file(in: directory, "a.mp4")
+        let gate = DispatchSemaphore(value: 0)
+        let reading = Box(false)
+        let cache = ArchiveHandleCache(capacity: 4) { handle, offset, count in
+            reading.set(true)
+            gate.wait()   // the drive stopped answering
+            return try ArchiveHandleCache.readAt(handle, offset, count)
+        }
+        let read = Task { await Self.onOwnThread { Result { try cache.read(segment: "a", url: url, offset: 10, count: 5) } } }
+        #expect(await eventually(timeout: archiveStorePatience) { reading.value }, "the read is in the drive")
+        let closed = Box<ContinuousClock.Instant?>(nil)
+        let closing = Task { await Self.onOwnThread { cache.closeAll(); closed.set(.now) } }
+        let closedAtOnce = await eventually(timeout: .seconds(2)) { closed.value != nil }
+        let released = ContinuousClock.now
+        gate.signal()
+        await closing.value
+        #expect(closedAtOnce, "closeAll returned while the read was still in the drive")
+        #expect(try await read.value.get() == Data([10, 11, 12, 13, 14]), "the read in progress still gets its bytes")
+        #expect(closed.value.map { $0 < released } == true)
+        #expect(cache.openCount == 0 && !cache.isOpen("a"))
     }
 
     @Test func atMostCapacityHandlesStayOpenLeastRecentlyUsedClosedFirst() throws {

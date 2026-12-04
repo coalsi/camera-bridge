@@ -24,6 +24,11 @@ public struct ArchivePlatformPolicy: Sendable {
     /// the box `nice` 19 and the idle I/O class (`ionice -c3`). nil: the thread's background quality of service is all (on a Mac it also throttles
     /// the thread's disk reads and writes).
     public var lowerThreadPriority: (@Sendable () -> Void)?
+    /// Lowers the calling thread's CPU priority a little, to what libdispatch gives utility work on Linux (`nice` 2), for the Sky Watcher's thumbnail
+    /// threads (`SkyThumbnails`), which are the engine's own (Foundation does not apply a thread's quality of service on Linux): the recorders'
+    /// writers run at that priority, and pictures made ahead of the page must not run above them. nil: the threads' utility quality of service is
+    /// all (a Mac).
+    public var utilityThreadPriority: (@Sendable () -> Void)?
     /// Drops what the kernel holds in memory of the file at `url` (on the box `posix_fadvise(POSIX_FADV_DONTNEED)` after its data was synced), so
     /// the archive move's read-back reads the drive, not the pages it has just written. nil: the read-back may come from memory.
     public var dropCachedPages: (@Sendable (URL) -> Void)?

@@ -8,7 +8,7 @@ import TestSupport
 
 /// A website that answers from a script and remembers what it was sent.
 final class FakeBoxServer: BoxTransport {
-    struct Seen: Sendable { var method: String; var path: String; var headers: [String: String]; var body: Data }
+    struct Seen: Sendable { var method: String; var path: String; var headers: [String: String]; var body: Data; var url: URL? = nil }
     let seen = Box<[Seen]>([])
     /// The answer to every call after `register` (status, body); the default is the success answer.
     let answer = Box<(Int, String)>((200, #"{"ok":true}"#))
@@ -18,7 +18,7 @@ final class FakeBoxServer: BoxTransport {
     let unreachable = Box<Bool>(false)
 
     func send(method: String, url: URL, headers: [String: String], body: Data) async throws -> (status: Int, body: Data) {
-        seen.update { $0.append(Seen(method: method, path: url.path, headers: headers, body: body)) }
+        seen.update { $0.append(Seen(method: method, path: url.path, headers: headers, body: body, url: url)) }
         if unreachable.value { throw URLError(.notConnectedToInternet) }
         let (status, text) = url.path.hasSuffix("/register") ? registerAnswer.value : method == "POST" && url.path.hasSuffix("/away") ? awayAnswer.value : answer.value
         return (status, Data(text.utf8))
@@ -28,6 +28,29 @@ final class FakeBoxServer: BoxTransport {
 @Suite(.timeLimit(.minutes(1))) struct SecureAddressTests {
     static let base = URL(string: "https://www.example.test/api/v1/box/")!
     static let now = Date(timeIntervalSince1970: 1_792_224_000)
+
+    // MARK: A test VM's stand-in for the website
+
+    @Test func aWebsitesBoxAPIIsUnderApiV1Box() async throws {
+        let base = BoxClient.apiBase(website: try #require(URL(string: "http://10.0.2.2:18091")))
+        #expect(base.absoluteString == "http://10.0.2.2:18091/api/v1/box/")
+        let server = FakeBoxServer()
+        _ = try await BoxClient(base: base, transport: server).register(publicKey: "AAAA")
+        #expect(server.seen.value.map { $0.url?.absoluteString } == ["http://10.0.2.2:18091/api/v1/box/register"])
+    }
+
+    /// The daemon names a test VM's stand-in in its configuration (`DaemonOptions.testWebsite`); the secure address, and Away from home through it,
+    /// then call nothing else. Without one: the real website.
+    @Test func theSecureAddressCallsTheWebsiteTheConfigurationNames() throws {
+        let directory = try TemporaryDirectory(prefix: "cb-website")
+        defer { directory.remove() }
+        var configuration = WebConfiguration(dataDirectory: directory.url, port: 0, passwordIterations: 1_000)
+        let real = WebApp(configuration: configuration, backend: FakeBackend(), system: FakeSystem(), logs: LogFeed())
+        #expect(real.secureAddress.client.base == BoxClient.defaultBase)
+        configuration.website = URL(string: "http://10.0.2.2:18091")
+        let standIn = WebApp(configuration: configuration, backend: FakeBackend(), system: FakeSystem(), logs: LogFeed())
+        #expect(standIn.secureAddress.client.base.absoluteString == "http://10.0.2.2:18091/api/v1/box/")
+    }
 
     // MARK: Signing and the client
 

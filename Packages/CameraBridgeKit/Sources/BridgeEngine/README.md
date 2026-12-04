@@ -481,7 +481,7 @@ unstraightened from its next picture. Snapshots (Apple Home's tiles and notifica
 unless the caller asks for the original (`BridgeEngine.snapshot(cameraID:original:)`, `CameraRuntime.snapshot(width:height:original:)`; the
 web's `?original=1` for the camera page, which straightens it in the browser while its sliders move). While the correction is off nothing
 runs. The straightening fits inside the provider's own budget (`SnapshotProvider.Timing.limit(for:)`: 3 s for an event snapshot, else 4 s;
-it gets what the provider left, less 150 ms), a camera runs one correction at a time (each holds a thread while its ffmpeg runs: one of `CodecOffload`'s, never one of the cooperative pool's, which HomeKit and RTP share, and it is given up on after `CorrectedSnapshots.deadline`, 7 s; a request
+it gets what the provider left, less 150 ms), a camera runs one correction at a time (each holds a thread while its ffmpeg runs: one of `CodecOffload`'s, at most `CodecOffload.width` (16) of which run at once, never one of the cooperative pool's, which HomeKit and RTP share, and it is given up on after `CorrectedSnapshots.deadline`, 7 s; a request
 for another picture waits for it within its budget), the newest straightened picture of each of the last two sizes is kept (Apple Home's
 tiles and the web ask for different ones) and handed out at once, a picture straightened by values that changed meanwhile is straightened
 once more by the new ones, and a correction that fails or is late serves the camera's own picture, warned at most once every 30 s (a late
@@ -795,7 +795,8 @@ that answers nil), `ArchiveActivity.Bin.away`, `ArchiveStorageStatus.archive`, `
   take it within its own maximum (its size minus twice its floor) and above its floor, after the archive let go of what is older than it; a file it cannot take is deleted as
   today. Over `ArchiveStorageStatus.hardMaximumBytes` (size minus 1.5 floors) the oldest are deleted even with an archive, so moves that lag never pause recording.
   The event log's size cutoff never passes the oldest recording kept on either drive. A file being written is never a candidate; neither is the one being moved.
-- **The move** (`ArchiveMove.perform`, on `ArchiveMoveWorker`'s own thread at background quality of service, `nice` 19 and the idle I/O class on the box): the box's mp4 and
+- **The move** (`ArchiveMove.perform`, on `ArchiveMoveWorker`'s own thread at background quality of service, `nice` 19 and the idle I/O class on the box; its result goes
+  back to the store from a relay thread of normal priority, never from the mover's thread, which on Linux would make the cooperative pool's next thread at its priority): the box's mp4 and
   sidecar must be what the catalog says and the archive must have room; both are copied to `<name>.moving` a chunk at a time (1 MiB, at most 32 MiB/s, waiting while someone
   reads the archive), hashed with SHA-256 as they are read and synced; the copies are read back and compared; the sidecar takes its name, then the mp4, then the folder is
   synced. Then, under the store's lock and only if nothing changed meanwhile, the catalog points at the archive; then the box's copy is deleted (mp4, then sidecar, kept on
@@ -951,14 +952,18 @@ source saved through ONVIF that names no server gets the camera's own server, po
 puts back everything the run writes. Restore stops at the first refused login, as a run does (2026-10-31): the steps after it are not run
 and say why, since each would cost another failed login and a Hikvision locks every login after about seven. Steps run
 in order (time zone, time from the bridge, clean picture, streams, UPnP, cloud, video password, extra services, watch its internet); a refusal stops the run, the steps before it stay done, and only "Watch its internet" may still run after it (below); a step refused only because the account Camera Bridge uses may not make the change stops nothing (2026-10-18, below). The
-streams step is the HomeKit optimizer's plan (`plannedEncoderFixes`, shared with `optimizeForHomeKit`), made from the codec the bridge really
-receives (`CameraRuntime.readinessFacts`, counted only when the measured picture size is the stream's) as well as the camera's settings: a
-camera whose settings say H.264 while it sends H.265 is planned as a codec change, written although the camera already names it
-(`CameraEncoderEdit.rewriteCodec`), and the preview says what it sends. A changed stream restarts the camera's ingest; when the setup changed
-a stream's codec it then watches the new ingest (`EngineTuning.cameraSetupMeasureWait`, 15 s, ending once the stream arrives as H.264) and
-marks the streams step refused ("The camera says its main stream is H.264 but still sends H.265.") when it still arrives as something else
-(`streamsCheckAfterSetup`, `streamsStillWrong`; nothing measured in time is not a failure, and the recording re-enable hint follows the
-result). `BridgeEnvironment.servesTime` (the daemon sets it where chrony serves the local network) offers "Time from the bridge", at the
+streams step is the HomeKit optimizer's plan (`plannedEncoderFixes`, shared with `optimizeForHomeKit`). The main stream keeps its codec,
+H.264 or H.265 (2026-12-03, the owner's choice: Camera Bridge converts H.265 for HomeKit, its recordings are smaller, and the box's
+graphics chip decodes H.265 at sizes where H.264 falls back to software, over 4096 wide); only its frame rate, keyframe interval, bit rate
+and B-frames are planned. The sub stream, the one browsers play live, is made H.264, planned from the codec the bridge really receives
+(`CameraRuntime.readinessFacts`, counted only when the measured picture size is the stream's) as well as the camera's settings: a sub
+stream whose settings say H.264 while it sends H.265 is planned as a codec change, written although the camera already names it
+(`CameraEncoderEdit.rewriteCodec`), and the preview says what it sends (for either stream; a codec the setup keeps shows as sent on both
+sides of the change). A changed stream restarts the camera's ingest;
+when the setup changed the sub stream's codec it then watches the new ingest (`EngineTuning.cameraSetupMeasureWait`, 15 s, ending once the
+stream arrives as H.264) and marks the streams step refused ("The camera says its sub stream is H.264 but still sends H.265.") when it still arrives as something else
+(`streamsCheckAfterSetup`, `streamsStillWrong`; nothing measured in time is not a failure). Since the main stream's codec no longer
+changes, neither the setup nor the optimizer asks for Home recording to be turned off and on again (`mayNeedRecordingReEnabled` stays false). `BridgeEnvironment.servesTime` (the daemon sets it where chrony serves the local network) offers "Time from the bridge", at the
 bridge's address on the camera's subnet. The cloud step is "Cloud off" (Hikvision's Hik-Connect, and the maker's cloud of an ONVIF camera that
 speaks the IP camera web API, whose clean picture also goes through that API: docs/integrations/ip-camera-web-api.md); its restore passes the
 saved `CameraFeatureBackup` (`setFeature(…saved:)`), which for those cameras holds the cloud's kind. Its sign-in value (the Authcode) is never
@@ -1637,11 +1642,12 @@ Internal:
   `writeStillFile` removes the entry's thumbnail when it moves a new picture over the old one (both the detector's live pictures and the backfill write through it), and a thumbnail is
   stored only for the picture it was made from (`SkyStillStamp`: file, size and time, checked under the same lock, `SkyLogStore.pictureMoves`, that the picture's move holds), so one made
   while the picture was replaced is refused. A picture written later for an entry (the backfill) is the first one: nothing was kept for it.
-- **Off the request, at low priority, two at a time**: the work runs on a concurrent queue of utility priority (a thread of its own, not a cooperative one) and the ffmpeg child under
+- **Off the request, at low priority, two at a time**: the work runs on two threads of its own (`BlockingSlots`, at utility priority; on the box `nice` 2 through
+  `ArchivePlatformPolicy.utilityThreadPriority`), not a cooperative one nor one of libdispatch's shared utility pool, and the ffmpeg child under
   `nice -n 10`, at most `SkyThumbnails.concurrent` (2) at a time through `SkyThumbnailGate`, whatever is asked, in the order the requests came (the cards of the first screen are asked
   for first). A request that waits holds nothing (not the picture, not the path); when `SkyThumbnails.maximumWaiting` (128) wait already, the next to come is answered with the whole
   picture at once. A request that finds the thumbnail already made by another while it waited does not make it again. One that takes longer than `SkyThumbnails.deadline` (30 s) is given
-  up on (it finishes on its thread and a thumbnail it makes late is kept).
+  up on (it finishes on its thread and a thumbnail it makes late is kept); one that hangs keeps its thread, and the next ones wait for one, holding nothing, until their own deadline.
 - **Only while the drive has room**: a thumbnail is made and kept only while the recordings drive has its floor and 1 GiB more free (`SkyLightFilter.stillsHaveRoom`, as the pictures
   are taken: Ruling S27, the Sky Watcher never pushes the recorder into pausing); otherwise the whole picture, which is on the drive already, is answered. A kept thumbnail is read whatever
   the drive has.

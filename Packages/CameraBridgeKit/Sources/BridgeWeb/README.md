@@ -159,6 +159,11 @@ shadow it; `cb_session` is still read, and moved to the new name on the next HTT
 `SystemControlling.setupHotspot()` only for a page it would otherwise send on (`redirectTarget`'s `hotspotOpen` is an autoclosure, asked last), and the DNS
 rebind self-test looks names up on a thread of its own, one test at a time (a second page waits for the first one's answer).
 
+A test VM's stand-in for the website (2026-11-13, docs/CONTRACT_CHANGES.md; linux/os/README.md, "A test VM's stand-in for the website"):
+`WebConfiguration.website` (scheme, host and port; nil, the default: https://www.camera-bridge.app) is where the secure address's `BoxClient`
+sends every call, Away from home's included (`BoxClient.apiBase(website:)`: `<website>/api/v1/box/`, laid out as `BoxClient.defaultBase`). Only
+the daemon sets it, from a test VM's credential (`DaemonOptions.testWebsite`).
+
 Signed-in browsers, bursts of wrong passwords and monitoring (2026-10-31, docs/CONTRACT_CHANGES.md; `WebApp+Sessions.swift`, `WebApp+Monitor.swift`,
 `BrowserLabel.swift`):
 - `AuthStore.createSession(userAgent:address:)` keeps what the browser said it is (`BrowserLabel`: "Safari on iPhone", "Chrome on Windows") and where it

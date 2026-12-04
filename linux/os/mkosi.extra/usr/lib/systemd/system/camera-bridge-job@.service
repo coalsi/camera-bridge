@@ -5,5 +5,8 @@ CollectMode=inactive-or-failed
 
 [Service]
 Type=oneshot
+# A test VM's stand-in for the Camera Bridge website (linux/os/test-vm.sh hands it to the box): the tls-obtain job's cb-tls then asks it, never
+# Let's Encrypt or the real website. A real box has no such credential, and this line does nothing there.
+ImportCredential=cb.test.website
 ExecStart=/usr/sbin/cb-system run-job %i
 TimeoutStartSec=4h

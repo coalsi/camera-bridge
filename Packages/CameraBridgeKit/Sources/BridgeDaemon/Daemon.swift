@@ -65,6 +65,9 @@ public final class Daemon {
     /// The port the web interface listens on; nil before `start()`.
     public private(set) var webPort: UInt16?
 
+    /// The web interface's application while it runs (tests look at what it was given).
+    var webApp: WebApp? { web?.app }
+
     public var engineState: EngineState? { engine?.state }
 
     // MARK: Start
@@ -120,6 +123,10 @@ public final class Daemon {
         archiveLocations = configuration.archiveLocations
         configuration.viewerAdvertiser = Self.viewerAdvertiser(options: options, environment: bridgeEnvironment)
         configuration.awayNetwork = Self.awayNetwork(systemAvailable: system.isAvailable, environment: bridgeEnvironment)
+        configuration.website = options.testWebsite
+        if let website = options.testWebsite {
+            log.notice("a test VM: the secure address and Away from home call the stand-in website \(website.absoluteString), never www.camera-bridge.app")
+        }
         let build = DaemonInfo.build(environment: environment)
         configuration.diagnosticsContext = { launched in
             var context = DiagnosticsContext.current(appVersion: DaemonInfo.version, appBuild: build, macModel: HostInfo.hardwareModel(), launched: launched)

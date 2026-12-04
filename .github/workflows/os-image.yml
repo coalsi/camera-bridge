@@ -151,6 +151,7 @@ jobs:
           path: |
             ${{ runner.temp }}/vm/serial.log
             ${{ runner.temp }}/vm/qemu.log
+            ${{ runner.temp }}/vm/website.log
             ${{ runner.temp }}/vm/nvr/diag/
           if-no-files-found: ignore
           retention-days: 7

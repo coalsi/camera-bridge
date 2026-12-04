@@ -5,6 +5,7 @@ import Foundation
 import Testing
 import TestSupport
 @testable import BridgeDaemon
+@testable import BridgeWeb
 
 /// The whole daemon on this Mac: the real engine (demo camera, real encoders), the web interface on a loopback port, a throwaway data
 /// directory, nothing advertised and no Keychain. Driven over real HTTP.
@@ -219,6 +220,23 @@ import TestSupport
         #expect(refused.status == 409)
         #expect(!FileManager.default.fileExists(atPath: directory.file("no-such-run-folder").path), "nothing was created")
         await daemon.stop()
+    }
+
+    /// A test VM's stand-in for the website (`DaemonOptions.testWebsite`, from the credential cb.test.website) is the only website the secure
+    /// address, and Away from home through it, call. Without one: the real website.
+    @Test @MainActor func aTestVMsWebsiteIsTheOnlyOneTheSecureAddressCalls() async throws {
+        let directory = try TemporaryDirectory(prefix: "cb-daemon")
+        defer { directory.remove() }
+        let real = try makeDaemon(directory: directory)
+        _ = try await real.start()
+        #expect(real.webApp?.secureAddress.client.base == URL(string: "https://www.camera-bridge.app/api/v1/box/"))
+        await real.stop()
+        var options = try makeDaemon(directory: directory).options
+        options.testWebsite = URL(string: "http://10.0.2.2:18091")
+        let tested = Daemon(options: options, environment: [:])
+        _ = try await tested.start()
+        #expect(tested.webApp?.secureAddress.client.base == URL(string: "http://10.0.2.2:18091/api/v1/box/"))
+        await tested.stop()
     }
 
     /// A config saved by a newer version (an update that was rolled back) fails the engine: the daemon stays up to say why for ten minutes

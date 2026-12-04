@@ -1,7 +1,6 @@
 import BridgeEngine
 import BridgeSupport
 import BridgeWeb
-import Dispatch
 import Foundation
 
 /// The NVR's folder as the daemon handles it: making it, and the location list the web interface offers (`WebConfiguration.archiveLocations`).
@@ -54,17 +53,19 @@ enum RecordingsFolder {
         return nil
     }
 
+    /// The threads of the folder checks: at most two, of their own (`BlockingSlots`). A check blocked in a drive that does not answer holds one for
+    /// as long as the drive does, and no thread of libdispatch's utility pool, which on Linux has about one a core for every task of its priority.
+    private static let checks = BlockingSlots(label: "CameraBridge.recordings-folder", width: 2, threadName: "Folder check", qualityOfService: .utility)
+
     /// `prepare`, but it never waits longer than `deadline`: a folder on a drive that does not answer must not hold up the start (the daemon
-    /// says `READY=1` only after `start()`, and the unit gives it 120 s). The disk calls run on a Dispatch queue, not on the cooperative pool,
-    /// and a blocked one is left to finish on its own. `work` is `prepare` unless a test replaces it.
+    /// says `READY=1` only after `start()`, and the unit gives it 120 s). The disk calls run on a thread of the checks' own, not on the cooperative
+    /// pool, and a blocked one is left to finish there; a check that waits for a thread when its deadline passes never runs. Cancelling the caller
+    /// changes nothing. `work` is `prepare` unless a test replaces it.
     static func prepare(_ recordings: URL, dataDirectory: URL, within deadline: Duration, work: (@Sendable () -> String?)? = nil) async -> String? {
         let work = work ?? { prepare(recordings, dataDirectory: dataDirectory) }
+        let check = Task { try await checks.run(deadline: deadline, work) }   // not the caller's child: its cancellation does not reach it
         do {
-            return try await withDeadline(deadline, followsCancellation: false) {
-                await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
-                    DispatchQueue.global(qos: .utility).async { continuation.resume(returning: work()) }
-                }
-            }
+            return try await check.value
         } catch {
             return "the folder did not answer in time, so recording waits for it"
         }

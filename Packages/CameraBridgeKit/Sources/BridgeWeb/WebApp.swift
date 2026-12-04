@@ -64,6 +64,9 @@ public struct WebConfiguration: Sendable {
     /// How long a request for a camera's first HLS playlist waits for three finished segments before it is answered 503 (the master: 200 if one is out).
     /// Under AVPlayer's own 20 s for a playlist, past which the item fails without an answer (CoreMediaErrorDomain -12884).
     public var hlsFirstPlaylistWait: Duration = .seconds(18)
+    /// The Camera Bridge website whose box API (`/api/v1/box/`) the secure address and Away from home call: scheme, host and port. nil, the
+    /// default: https://www.camera-bridge.app (`BoxClient.defaultBase`). Only a test VM's stand-in sets it (`DaemonOptions.testWebsite`).
+    public var website: URL? = nil
 
     public init(dataDirectory: URL, staticDirectory: URL? = nil, port: UInt16 = 80, loopbackOnly: Bool = false, allowedHosts: [String] = [],
                 setupToken: String? = nil, product: String = "Camera Bridge OS", version: String = "0.1", build: String = "development",
@@ -234,7 +237,8 @@ public final class WebApp: Sendable {
          away: AwayService? = nil) {
         // Locals first: the Away from home service needs both, and `self` can't be read before every property is set.
         let auth = auth ?? AuthStore(directory: configuration.dataDirectory, iterations: configuration.passwordIterations)
-        let secureAddress = secureAddress ?? SecureAddressService(backend: backend, system: system, directory: configuration.dataDirectory)
+        let secureAddress = secureAddress ?? SecureAddressService(backend: backend, system: system, directory: configuration.dataDirectory,
+                                                                  client: configuration.website.map { BoxClient(base: BoxClient.apiBase(website: $0)) })
         self.secureAddress = secureAddress
         self.auth = auth
         // The tunnel's subnet avoids the /16 of every camera, so the route to a camera is never taken by the tunnel.

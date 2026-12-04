@@ -155,6 +155,35 @@ expect "a certificate for another name is not installed" "$(
     mkdir -p "$root/srv/system/tls/lego/certificates"; cp "$tmp/o.crt" "$root/srv/system/tls/lego/certificates/zzzz9.box.camera-bridge.app.crt"; cp "$tmp/o.key" "$root/srv/system/tls/lego/certificates/zzzz9.box.camera-bridge.app.key"
     FAKE_LEGO_KEEP=1 tls issue --name zzzz9 --host zzzz9.box.camera-bridge.app --key "$KEY" >/dev/null 2>&1 && echo installed || echo refused)" refused
 
+# --- a test VM's stand-in for the website ------------------------------------------------------------------------------------
+# linux/os/test-vm.sh hands every box it boots the credential cb.test.website (the stand-in's address); the job's unit imports it, so cb-tls
+# finds it in $CREDENTIALS_DIRECTORY. No CB_TLS_BASE here: the credential alone must lead lego and the hook away from the real services.
+creds=$tmp/credentials
+mkdir -p "$creds"
+vmtls() { CREDENTIALS_DIRECTORY=$creds CB_TLS_ROOT=$root CB_TLS_HOOK=$HOOK bash "$TLS_CMD" "$@"; }
+printf 'http://10.0.2.2:18091\n' >"$creds/cb.test.website"
+rm -rf "$root/srv/system/tls"
+rm -f "$STUB_LOG"/*
+vmtls issue --name "$NAME" --host "$HOST" --key "$KEY" >/dev/null 2>&1 && pass "with the credential, issue runs" || bad "with the credential, issue runs"
+expect "with the credential, lego asks the stand-in's ACME directory, never Let's Encrypt" \
+    "$(grep -c -- '--server http://10.0.2.2:18091/acme/directory ' "$STUB_LOG/lego.args" || true) $(grep -c 'letsencrypt' "$STUB_LOG/lego.args" || true)" "1 0"
+expect "and the hook sets and clears the challenge at the stand-in's box API" "$(cat "$STUB_LOG/1.url" 2>/dev/null) $(cat "$STUB_LOG/2.url" 2>/dev/null)" \
+    "http://10.0.2.2:18091/api/v1/box/acme http://10.0.2.2:18091/api/v1/box/acme"
+printf 'https://website.test/' >"$creds/cb.test.website"
+rm -f "$STUB_LOG"/*
+vmtls issue --name "$NAME" --host "$HOST" --key "$KEY" >/dev/null 2>&1 || true
+expect "one closing slash is dropped" "$(grep -c -- '--server https://website.test/acme/directory ' "$STUB_LOG/lego.args" || true)" 1
+# Never the real services instead: a value that is no plain web address stops the job before lego runs.
+for value in "" "ftp://10.0.2.2" "10.0.2.2:18091" "http://10.0.2.2:18091/api/v1/box" "http://user:pw@10.0.2.2" "http://10.0.2.2 /" "http://10.0.2.2;id" \
+             "http://10.0.2.2:0" "http://10.0.2.2:70000" "http://[::1]:18091" $'http://10.0.2.2:18091\nhttp://other.test'; do
+    printf '%s' "$value" >"$creds/cb.test.website"
+    rm -f "$STUB_LOG"/*
+    shown=${value//$'\n'/\\n}
+    if vmtls issue --name "$NAME" --host "$HOST" --key "$KEY" >/dev/null 2>&1; then bad "refused credential: '$shown'"
+    else expect "a credential that is no web address stops the job before lego: '$shown'" "$([ -e "$STUB_LOG/lego.args" ] && echo "lego ran" || echo "no lego")" "no lego"; fi
+done
+rm -rf "$creds"
+
 # --- the wiring --------------------------------------------------------------------------------------------------------------
 check() { # check DESCRIPTION COMMAND...
     local desc=$1; shift
@@ -167,5 +196,8 @@ check "the TLS front sets the forwarded headers itself" bash -c "c='$X/etc/nginx
 check "a new certificate reloads the TLS front (open live views and downloads go on), it is not restarted" bash -c "grep -q 'systemctl reload-or-restart nginx.service' '$X/usr/sbin/cb-tls' && ! grep -q 'systemctl restart nginx' '$X/usr/sbin/cb-tls'"
 check "nginx is inactive until a certificate exists" grep -q '^ConditionPathExists=/srv/system/tls/fullchain.pem' "$X/usr/lib/systemd/system/nginx.service.d/10-camera-bridge.conf"
 check "the image has lego and nginx" bash -c "grep -Eq '^ +lego$' '$HERE/mkosi.conf' && grep -Eq '^ +nginx$' '$HERE/mkosi.conf'"
+check "a test VM's stand-in for the website is imported by name by the daemon and the system's jobs, by no other unit, and neither takes every cb.* credential" bash -c "
+    grep -qx 'ImportCredential=cb.test.website' '$HERE/units/camerabridged.service.in' && grep -qx 'ImportCredential=cb.test.website' '$X/usr/lib/systemd/system/camera-bridge-job@.service' &&
+    [ \"\$(grep -rlx 'ImportCredential=cb.test.website' '$X/usr/lib/systemd/system' '$HERE/units' | wc -l)\" = 2 ] && ! grep -rq 'ImportCredential=cb\\.\\*' '$X/usr/lib/systemd/system/camera-bridge-job@.service' '$HERE/units/camerabridged.service.in'"
 
 exit "$fail"

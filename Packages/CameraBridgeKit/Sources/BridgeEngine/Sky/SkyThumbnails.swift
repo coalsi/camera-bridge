@@ -50,8 +50,11 @@ final class SkyThumbnails: Sendable {
     private let failureMemory: Duration
     private let hasRoom: @Sendable () -> Bool
     private let failures = Mutex<[String: ContinuousClock.Instant]>([:])
-    /// The threads the work runs on: concurrent, at a low priority, not Swift concurrency's cooperative ones (a call that hangs must not take one).
-    private let queue = DispatchQueue(label: "CameraBridge.SkyThumbnails", qos: .utility, attributes: .concurrent)
+    /// The threads the work runs on: at most `concurrent`, at a low priority, of their own (`BlockingSlots`): neither Swift concurrency's
+    /// cooperative ones nor libdispatch's shared utility pool, whose threads (about one a core on the box) the probes of the drives and every task
+    /// of that priority need. A call that hangs holds its thread past its deadline and nothing more: the next ones wait for a thread, holding
+    /// nothing, and are given up at their own deadline.
+    private let slots: BlockingSlots
 
     /// `hasRoom`: whether the recordings drive has room for one more picture of the sky (`SkyLightFilter.stillsHaveRoom`); a thumbnail is made and kept only
     /// then, as the pictures themselves are taken only then (Ruling S27: the Sky Watcher never pushes the recorder into pausing).
@@ -61,6 +64,8 @@ final class SkyThumbnails: Sendable {
         self.log = log
         self.codecs = codecs
         gate = SkyThumbnailGate(places: Self.concurrent, maximumWaiting: maximumWaiting)
+        slots = BlockingSlots(label: "CameraBridge.SkyThumbnails", width: Self.concurrent, threadName: "Sky thumbnail", qualityOfService: .utility,
+                              prepareThread: store.environment.archivePolicy?.utilityThreadPriority)
         self.deadline = deadline
         self.failureMemory = failureMemory
         self.hasRoom = hasRoom
@@ -157,12 +162,7 @@ final class SkyThumbnails: Sendable {
 
     /// `work` on a low-priority thread of its own, given up on after the deadline (it finishes there, and a thumbnail it makes late is kept all the same).
     private func offload(_ work: @escaping @Sendable () throws -> Data) async throws -> Data {
-        let queue = queue
-        return try await withDeadline(deadline) {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, any Error>) in
-                queue.async { continuation.resume(with: Result { try work() }) }
-            }
-        }
+        try await slots.run(deadline: deadline, work)
     }
 
     // MARK: What went wrong

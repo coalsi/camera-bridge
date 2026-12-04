@@ -44,6 +44,9 @@ Environment=TMPDIR=/tmp
 # registers=none: no register values or the memory they point at are printed (they could hold passwords or keys). images=none: shorter.
 Environment=SWIFT_BACKTRACE=enable=yes,swift-backtrace=/usr/libexec/swift/linux/swift-backtrace-static,interactive=no,color=no,output-to=stderr,threads=all,registers=none,images=none
 EnvironmentFile=-/etc/camera-bridge/camerabridged.env
+# A test VM's stand-in for the Camera Bridge website (linux/os/test-vm.sh hands it to the box): the secure address and Away from home then call
+# it, never the real website (DaemonOptions.testWebsite). A real box has no such credential, and this line does nothing there.
+ImportCredential=cb.test.website
 WorkingDirectory=/var/lib/camera-bridge
 
 # Hardening: the daemon can write its data directory and drop request files, nothing else.

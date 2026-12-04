@@ -149,16 +149,24 @@ public enum HomeKitReadinessAdvisor {
             return HomeKitReadinessCheck(id: "codec", title: "Main stream codec", status: .warning,
                                          explanation: "The main stream's codec could not be read yet.", fixMethod: .none)
         }
-        if codec == "H264" {
+        switch EncoderValues.normalizedCodec(codec) {
+        case "H264":
             return HomeKitReadinessCheck(id: "codec", title: "Main stream codec", status: .ok,
                                          explanation: "H.264 passes through to HomeKit Secure Video without re-encoding.",
-                                         recommendedValue: "H.264", fixMethod: .none)
+                                         recommendedValue: "H.264 or H.265", fixMethod: .none)
+        case "H265":
+            // The camera's choice stays (the owner's, 2026-12-03): the optimizer and the camera setup keep an H.265 main stream.
+            return HomeKitReadinessCheck(
+                id: "codec", title: "Main stream codec", status: .ok,
+                explanation: "H.265 is fine: Camera Bridge converts it to H.264 for HomeKit, and its recordings are smaller. Only an H.264 "
+                    + "main stream can go to HomeKit untouched (Original quality).",
+                recommendedValue: "H.264 or H.265", fixMethod: .none)
+        default:
+            return HomeKitReadinessCheck(
+                id: "codec", title: "Main stream codec", status: .warning,
+                explanation: "The main stream is \(codec). Camera Bridge records and streams H.264 or H.265: choose one in the camera's video "
+                    + "settings.", recommendedValue: "H.264 or H.265", fixMethod: .none)
         }
-        return HomeKitReadinessCheck(
-            id: "codec", title: "Main stream codec", status: .warning,
-            explanation: "H.265/HEVC main streams must be transcoded to H.264 for HomeKit Secure Video, which costs CPU "
-                + "and some quality versus passthrough. It still works, but switching the main stream to H.264 avoids that.",
-            recommendedValue: "H.264", fixMethod: .automatic)
     }
 
     private static func keyframeIntervalCheck(vendor: CameraVendor, seconds: Double?, fps: Double?) -> HomeKitReadinessCheck {

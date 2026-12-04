@@ -416,6 +416,25 @@ final class ThumbnailCodecs: MediaCodecs {
         #expect(await eventually(timeout: .seconds(30)) { codecs.active.value == 0 })
     }
 
+    /// Review (Nov 11): a thumbnail given up at its deadline went on, on a thread of libdispatch's utility pool shared with the drives' probes and every
+    /// task of that priority (about one thread a core on the box), and its place went to the next request: codec calls that hung piled up there. One
+    /// that hangs keeps its thread now, and no more than two are ever inside the codecs.
+    @MainActor @Test func codecCallsThatHangPastTheirDeadlineHoldTwoThreadsAndNoMore() async throws {
+        var tuning = EngineTuning()
+        tuning.skyThumbnailDeadline = .milliseconds(250)
+        let codecs = ThumbnailCodecs(hold: true)
+        let rig = try await Rig(codecs: codecs, tuning: tuning)
+        let ids = (1...5).map { "p-\($0)" }
+        for id in ids { await rig.file(id, path: Self.flat, still: Self.still(id)) }
+        for id in ids {
+            let answer = try await rig.thumbnail(id)
+            #expect(!answer.isThumbnail, "the whole picture, at the deadline")
+        }
+        #expect(codecs.mostActive.value <= 2, "\(codecs.mostActive.value) codec calls were inside at once")
+        codecs.release(ids.count)
+        #expect(await eventually(timeout: .seconds(30)) { codecs.active.value == 0 })
+    }
+
     // MARK: How big a night's pictures are
 
     @MainActor @Test func theNightSaysHowBigItsPicturesAreFromTheNewestThatCanBeRead() async throws {

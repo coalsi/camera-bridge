@@ -151,7 +151,7 @@ import Testing
         let streams = try #require(report.steps.first { $0.id == .streams })
         #expect(streams.changes.map(\.label) == ["Smart codec (H.264+ or H.265+)", "Main stream", "Sub stream"])
         #expect(streams.changes[1].now == "H.265, 3840×2160, 20 fps, 4.1 Mbit/s, keyframe every 2.5 s")
-        #expect(streams.changes[1].after == "H.264, 3840×2160, 20 fps, 4.1 Mbit/s, keyframe every 2 s", "full size kept, a keyframe every 2 s")
+        #expect(streams.changes[1].after == "H.265, 3840×2160, 20 fps, 4.1 Mbit/s, keyframe every 2 s", "H.265 and full size kept, a keyframe every 2 s")
         #expect(camera.puts.value.isEmpty, "a preview never writes")
         #expect(!report.canRestore && stored(fixture, configuration.id)?.setupBackup == nil)
     }
@@ -169,7 +169,8 @@ import Testing
         #expect(documents["/ISAPI/System/Network/UPnP"]?.contains("<enabled>false</enabled>") == true)
         #expect(documents["/ISAPI/System/Network/EZVIZ"]?.contains("<enabled>false</enabled>") == true)
         #expect(documents["/ISAPI/System/Video/inputs/channels/1/overlays"]?.contains("<enabled>true</enabled>") == false)
-        #expect(documents["/ISAPI/Streaming/channels/101"]?.contains("<videoCodecType>H.264</videoCodecType>") == true)
+        #expect(documents["/ISAPI/Streaming/channels/101"]?.contains("<videoCodecType>H.265</videoCodecType>") == true, "the main stream keeps H.265")
+        #expect(documents["/ISAPI/Streaming/channels/101"]?.contains("<GovLength>40</GovLength>") == true)
         #expect(documents["/ISAPI/Streaming/channels/101"]?.contains("<SmartCodec><enabled>false</enabled>") == true)
 
         // One backup, saved with the camera, nothing secret in it.

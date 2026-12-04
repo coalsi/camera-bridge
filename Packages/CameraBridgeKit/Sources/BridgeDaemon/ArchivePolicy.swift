@@ -26,6 +26,7 @@ import Darwin
 /// - `isSameVolume`: both folders have the same `st_dev` (the archive drive must not be on the recordings drive); what cannot be measured counts as the
 ///   same, the safe answer.
 /// - `lowerThreadPriority`: the archive mover's thread at the lowest priority (`lowerThisThread`).
+/// - `utilityThreadPriority`: the Sky Watcher's thumbnail threads at `nice` 2, as libdispatch puts utility work (`niceThisThread`).
 /// - `dropCachedPages`: `POSIX_FADV_DONTNEED` on a moved copy before it is read back (`dropCachedPages(of:)`).
 /// - `isClockSynchronized`: on Linux the kernel's word (`kernelClockIsSynchronized`); on a Mac none, so its clock counts as synchronized.
 enum DaemonArchivePolicy {
@@ -48,6 +49,7 @@ enum DaemonArchivePolicy {
             return left == right
         }
         policy.lowerThreadPriority = { DaemonArchivePolicy.lowerThisThread() }
+        policy.utilityThreadPriority = { DaemonArchivePolicy.niceThisThread(2) }
         policy.dropCachedPages = { DaemonArchivePolicy.dropCachedPages(of: $0) }
         policy.isClockSynchronized = clockIsSynchronized
         return policy
@@ -96,6 +98,14 @@ enum DaemonArchivePolicy {
         guard descriptor >= 0 else { return }
         _ = posix_fadvise(descriptor, 0, 0, POSIX_FADV_DONTNEED)
         _ = close(descriptor)
+        #endif
+    }
+
+    /// The calling thread at `nice` `value` (on Linux the nice value is per thread: `setpriority` with id 0 is the calling thread). Raising it needs
+    /// no privilege; a value below the thread's own is refused, and the thread keeps its own. Nothing elsewhere.
+    static func niceThisThread(_ value: Int32) {
+        #if os(Linux)
+        _ = setpriority(__priority_which_t(PRIO_PROCESS.rawValue), 0, value)
         #endif
     }
 

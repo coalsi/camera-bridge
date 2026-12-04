@@ -46,7 +46,8 @@ final class SourceBox: @unchecked Sendable {
 final class SocketDescriptor: Sendable {
     typealias Interest = SocketReactor.Interest
 
-    /// The shared queue of timeouts and handlers elsewhere in the Linux transport (name lookups, the listener, mDNS).
+    /// The listeners' queue: their accept handlers, and the pause when descriptors run out. Handlers here never block (on Linux the queue's threads
+    /// are libdispatch's shared userInitiated pool, about one a core); name lookups and their timeouts run elsewhere (`NameLookups`).
     static let queue = DispatchQueue(label: "com.coreysilvia.CameraBridge.sockets", qos: .userInitiated, attributes: .concurrent)
 
     private struct State {

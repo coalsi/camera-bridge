@@ -72,6 +72,10 @@ enum RetentionPlanner {
         var mainHardMaximumBytes: UInt64
         /// Files on the archive that are kept (`KeptRecordings`): never candidates, but they take room there.
         var keptBytes: UInt64 = 0
+        /// Bytes on the box already on their way to the archive: the file being moved and the box's copies of moved files (counted in
+        /// `Input.openBytes` too). The hard limit counts them, as a mover stuck on a hung drive keeps them on the box; the size rule's moves do not:
+        /// they leave anyway, and a pass during a move that counted them moved one more file than the box needed.
+        var leavingBytes: UInt64 = 0
     }
 
     /// What one pass of retention does with an archive drive.
@@ -90,7 +94,8 @@ enum RetentionPlanner {
     /// 3. Size, on the box: over `mainHardMaximumBytes` the oldest are deleted (as today); over `maximumBytes` they leave the box oldest first,
     ///    each moved when the archive can take it within its maximum and above its floor, after the archive let go of what is older than it (its
     ///    own files, or a file planned to move in this pass, which is then deleted instead). A file the archive cannot take is deleted as today.
-    ///    So the recordings kept, on both drives together, are always the newest.
+    ///    Under the hard limit the box's files already on their way out (`ArchiveInput.leavingBytes`) do not count. So the recordings kept, on both
+    ///    drives together, are always the newest.
     static func plan(_ input: Input, archive: ArchiveInput?) -> TieredPlan {
         guard let archive else { return TieredPlan(deletions: plan(input)) }
         let order: (RetentionCandidate, RetentionCandidate) -> Bool = { ($0.startMs, $0.segment) < ($1.startMs, $1.segment) }
@@ -133,6 +138,8 @@ enum RetentionPlanner {
         for candidate in remaining {
             guard used > input.maximumBytes else { break }
             let overHardLimit = used > archive.mainHardMaximumBytes
+            // Under the hard limit, what stays decides: the bytes on their way to the archive leave without another move.
+            if !overHardLimit, used - min(used, archive.leavingBytes) <= input.maximumBytes { break }
             used -= candidate.bytes
             if overHardLimit || archive.unmovable.contains(candidate.segment) {
                 sizeDeletions.append(candidate)

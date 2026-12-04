@@ -1,5 +1,6 @@
 import BridgeEngine
 import BridgeWeb
+import Dispatch
 import Foundation
 import Testing
 import TestSupport
@@ -93,6 +94,38 @@ import TestSupport
         let elapsed = ContinuousClock.now - began
         #expect(problem != nil, "the daemon is told the folder did not answer")
         #expect(elapsed < .seconds(2), "prepare gave up after \(elapsed)")
+    }
+
+    /// Review (Nov 11): the checks ran on libdispatch's utility pool (on Linux about one thread a core, shared with every task of that priority),
+    /// and each check blocked in a drive held one of its threads for as long as the drive did. They have threads of their own now, at most two: the
+    /// others wait for one, holding nothing, and are given up at their deadline.
+    @Test func checksBlockedInADriveHoldAtMostTwoThreadsOfTheirOwn() async {
+        let calls = ProcessInfo.processInfo.activeProcessorCount + 2
+        let gate = DispatchSemaphore(value: 0)
+        defer { for _ in 0..<calls { gate.signal() } }
+        let entered = Box(0)
+        let began = ContinuousClock.now
+        let problems = await withTaskGroup(of: String?.self) { group -> [String?] in
+            for _ in 0..<calls {
+                group.addTask {
+                    await RecordingsFolder.prepare(URL(fileURLWithPath: "/nowhere", isDirectory: true), dataDirectory: URL(fileURLWithPath: "/data", isDirectory: true),
+                                                   within: .milliseconds(300)) {
+                        entered.update { $0 += 1 }
+                        gate.wait()   // a drive that hangs
+                        return nil
+                    }
+                }
+            }
+            var all: [String?] = []
+            for await problem in group { all.append(problem) }
+            return all
+        }
+        #expect(problems.count == calls && problems.allSatisfy { $0 != nil }, "each was told the folder did not answer")
+        #expect(began.duration(to: .now) < .seconds(3), "at the deadline")
+        #expect(entered.value <= 2, "\(entered.value) checks were blocked in the drive, each holding a thread")
+        let asked = ContinuousClock.now
+        let waited = await Task(priority: .utility) { asked.duration(to: .now) }.value
+        #expect(waited < .seconds(1), "a task of the checks' priority waited \(waited) for a thread")
     }
 
     @Test func aFolderThatAnswersIsPreparedAsUsualWithinTheDeadline() async throws {

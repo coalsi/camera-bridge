@@ -15,6 +15,17 @@
 
 export const RELEASE_NOTES = [
   {
+    version: '0.1.138',
+    date: '2026-12-03',
+    title: 'H.265 cameras stay on H.265',
+    items: [
+      'Set up for Camera Bridge and Optimize now leave a camera’s main stream on H.265 when that is what it uses, and only set its frame rate, key frames and bit rate. Until now they switched it to H.264. H.265 recordings are about half the size, and on a box with Intel graphics the graphics chip decodes H.265 even from the widest cameras, which keeps the processor free.',
+      'The camera page no longer marks an H.265 main stream as a problem. Apple Home still gets H.264: the box converts it, as before.',
+      'The sub stream, the one your browser plays live, is still made H.264, so live view works in every browser.',
+      'Slow background work, such as reading recordings from a drive, looking up names on your network and making Sky Watcher’s pictures, now runs on threads of its own, so one stuck drive or lookup can no longer hold up the rest of the box.',
+    ],
+  },
+  {
     version: '0.1.137',
     date: '2026-11-12',
     title: 'Away from home',

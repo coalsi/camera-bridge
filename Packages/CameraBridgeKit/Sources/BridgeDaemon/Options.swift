@@ -45,6 +45,11 @@ public struct DaemonOptions: Equatable, Sendable {
     /// Dev only: the Add Camera page finds three sample cameras (RFC 5737 addresses) instead of searching the network.
     public var fakeDiscovery = false
     public var offersDemoCamera = true
+    /// A test VM's stand-in for the Camera Bridge website (scheme, host and port): the systemd credential `cb.test.website`, which
+    /// `linux/os/test-vm.sh` hands every box it boots and the daemon's unit imports (it is then in `$CREDENTIALS_DIRECTORY`). The secure address
+    /// and Away from home call its box API instead of www.camera-bridge.app (`WebConfiguration.website`). nil, the default and every real box's:
+    /// the real website. A value that is no plain web address stops the start (`testWebsite(inCredentials:)`).
+    public var testWebsite: URL?
     public var showVersion = false
     public var showHelp = false
 
@@ -138,6 +143,7 @@ public struct DaemonOptions: Equatable, Sendable {
         }
         if let (_, value) = variable("CAMERABRIDGE_SETUP_TOKEN", "CAMERA_BRIDGE_SETUP_TOKEN") { options.setupToken = value }
         if let (name, value) = variable("CAMERABRIDGE_LOG_LEVEL", "CAMERA_BRIDGE_LOG_LEVEL") { options.logLevel = try level(value, name: name) }
+        if let (_, value) = variable("CREDENTIALS_DIRECTORY") { options.testWebsite = try testWebsite(inCredentials: URL(fileURLWithPath: value, isDirectory: true)) }
 
         var remaining = arguments[...]
         while let argument = remaining.popFirst() {
@@ -226,6 +232,40 @@ public struct DaemonOptions: Equatable, Sendable {
             throw UsageError(message: "\(name) needs a full path: it starts with /, has no “..” and no control characters, and is at most 1024 bytes long.")
         }
         return URL(fileURLWithPath: text, isDirectory: true)
+    }
+
+    /// The systemd credential that names a test VM's stand-in for the website (`testWebsite`).
+    static let testWebsiteCredential = "cb.test.website"
+
+    /// The web address in the credential `cb.test.website` among the unit's credentials (`directory`), or nil when it has none. The value, without
+    /// its closing newlines (as the shell's `$(cat)` reads it) and one closing slash, must be `http://` or `https://`, a host of letters, digits,
+    /// dots and hyphens, and maybe a port from 1 to 65535, nothing else: anything more is a `UsageError`, so a test that sets it wrongly fails
+    /// loudly and the daemon never calls the real website instead. `cb-tls` takes the same values.
+    static func testWebsite(inCredentials directory: URL) throws -> URL? {
+        let file = directory.appending(path: testWebsiteCredential, directoryHint: .notDirectory)
+        guard FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) else { return nil }
+        let refused = UsageError(message: "The credential \(testWebsiteCredential) is not a web address such as http://10.0.2.2:18091.")
+        guard let text = try? String(contentsOf: file, encoding: .utf8) else { throw refused }
+        var value = Substring(text)
+        while value.last == "\n" { value.removeLast() }
+        if value.last == "/" { value.removeLast() }
+        guard let website = plainWebsite(value) else { throw refused }
+        return website
+    }
+
+    /// `http(s)://HOST[:PORT]` as `testWebsite(inCredentials:)` takes it, or nil.
+    private static func plainWebsite(_ text: Substring) -> URL? {
+        let rest: Substring
+        if text.hasPrefix("http://") { rest = text.dropFirst(7) } else if text.hasPrefix("https://") { rest = text.dropFirst(8) } else { return nil }
+        let parts = rest.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        let isHostByte = { (byte: UInt8) in (0x30...0x39).contains(byte) || (0x41...0x5A).contains(byte) || (0x61...0x7A).contains(byte) || byte == 0x2E || byte == 0x2D }
+        guard !parts[0].isEmpty, parts[0].utf8.allSatisfy(isHostByte) else { return nil }
+        if parts.count == 2 {
+            let port = parts[1]
+            guard port.utf8.first != UInt8(ascii: "0"), (1...5).contains(port.utf8.count), port.utf8.allSatisfy({ (0x30...0x39).contains($0) }),
+                  let number = Int(port), number <= 65_535 else { return nil }
+        }
+        return URL(string: String(text))
     }
 
     private static func level(_ text: String, name: String) throws -> LogLevel {

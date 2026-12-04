@@ -4,7 +4,8 @@ import { MANUAL_STEPS, WHAT_IT_CAN_CHANGE, describeOptimizeResult, optimizeError
 
 test('the dialog names everything the optimizer can change', () => {
   const text = WHAT_IT_CAN_CHANGE.join(' ');
-  for (const word of ['6 Mbit/s', 'H.265', 'H.264', '15 and 25', 'B-frames', 'sub stream']) assert.ok(text.includes(word), word);
+  for (const word of ['6 Mbit/s', 'H.265', 'H.264', '15 and 25', 'B-frames', 'sub stream', 'main stream keeps its codec']) assert.ok(text.includes(word), word);
+  assert.ok(!text.includes('Changes H.265 to H.264'), 'the main stream keeps H.265');
   assert.equal(MANUAL_STEPS.length, 4);
 });
 
