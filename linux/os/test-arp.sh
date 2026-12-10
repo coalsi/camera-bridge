@@ -22,12 +22,7 @@ ANNOUNCE=$HERE/mkosi.extra/usr/lib/camera-bridge/cb-arp-announce
 LIB=$HERE/mkosi.extra/usr/lib/camera-bridge/lib.sh
 tmp=$(mktemp -d)
 ns=cb-arp-$$
-cleanup() {
-    local n
-    for n in box cable wifi; do ip netns del "$ns-$n" 2>/dev/null || true; done
-    rm -rf "$tmp"
-}
-trap cleanup EXIT
+trap 'for n in box cable wifi; do ip netns del "$ns-$n" 2>/dev/null || true; done; rm -rf "$tmp"' EXIT
 fail=0
 
 pass() { printf 'ok    %s\n' "$*"; }
