@@ -1,0 +1,61 @@
+#!/bin/bash
+# When one of the box's network connections drops (a cable unplugged, a Wi-Fi network forgotten or out of reach), the box announces the
+# addresses of the connections it still has, each from its own interface: two gratuitous ARP requests for each (an ARP Announcement, RFC 5227).
+# A router or a Mac that still sends to one of them at the MAC address of the connection that went (learned while the box was on the network
+# twice) then reaches the box again at once, not when its ARP cache times out (up to 20 minutes on a Mac). The kernel's ARP settings
+# (/etc/sysctl.d/90-camera-bridge.conf: each connection answers for its own address only) keep such caches right in the first place; this puts
+# right the rest (one learned before those settings, a router that learns addresses from more than ARP).
+#
+#   cb-arp-announce           look once: announce if a connection dropped since the last look (kept in /run/camera-bridge/arp-connections)
+#   cb-arp-announce --watch   look, then again after every change of an address or a link (camera-bridge-arp-announce.service)
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+export CB_TAG=camera-bridge-arp-announce
+# shellcheck source=lib.sh
+. /usr/lib/camera-bridge/lib.sh
+
+# connections: "interface address" for each IPv4 address of a link that is up and running (operstate UP), sorted. The loopback and the VPN
+# (operstate UNKNOWN: no link layer, no ARP) never count.
+connections() {
+    ip -j -4 address show |
+        jq -r '.[] | select(.operstate == "UP") | .ifname as $dev | .addr_info[]? | select(.family == "inet") | "\($dev) \(.local)"' | sort
+}
+
+# look: compare the connections with the last look's; when one of those is gone, announce every one there is now. A look that cannot read
+# the addresses stops here and keeps the last one.
+look() {
+    local last=$CB_RUN/arp-connections now dev address
+    now=$(connections)
+    if [ -f "$last" ] && [ -n "$(comm -23 "$last" <(printf '%s\n' "$now"))" ]; then
+        while read -r dev address; do
+            [ -n "$address" ] || continue
+            if timeout 10 arping -q -U -c 2 -I "$dev" "$address"; then
+                cb_log "a connection dropped: announced $address on $dev"
+            else
+                cb_log "a connection dropped: could not announce $address on $dev"
+            fi
+        done <<<"$now"
+    fi
+    printf '%s\n' "$now" | cb_write_file "$last" 0644
+}
+
+watch() {
+    look
+    while :; do
+        # One line for each change of an address or a link; a burst of them (a connection that goes takes its addresses, routes and link
+        # with it) is looked at once, after 2 s of quiet.
+        while IFS= read -r _; do
+            while IFS= read -r -t 2 _; do :; done
+            look
+        done < <(ip monitor address link 2>/dev/null)
+        sleep 5
+        look
+    done
+}
+
+case ${1:-} in
+    '') look ;;
+    --watch) watch ;;
+    *) cb_die "usage: cb-arp-announce [--watch]" ;;
+esac

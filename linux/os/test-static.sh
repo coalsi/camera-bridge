@@ -36,7 +36,7 @@ helper_scripts=(../helpers/wyze-lake/build.sh ../helpers/wyze-lake/test/run.sh
                 ../helpers/eufy-bridge/test/integration/go2rtc.sh)
 scripts=(build.sh build-image.sh build-boot-fallback.sh fetch-go2rtc.sh build-helpers.sh test-static.sh test-vm.sh mkosi.postinst.chroot mkosi.finalize stub/camerabridged-broken
          mkosi.extra/usr/sbin/cb-system mkosi.extra/usr/sbin/cb-update mkosi.extra/usr/sbin/cb-install-to-disk mkosi.extra/usr/sbin/cb-guard mkosi.extra/usr/sbin/cb-away mkosi.extra/usr/sbin/cb-tls mkosi.extra/usr/sbin/cb-wifi
-         mkosi.extra/usr/sbin/cb-recording-drive test-tls.sh test-wifi.sh test-recording-drive.sh test-update.sh test-firewall.sh test-system.sh test-away.sh
+         mkosi.extra/usr/sbin/cb-recording-drive test-tls.sh test-wifi.sh test-recording-drive.sh test-update.sh test-firewall.sh test-arp.sh test-system.sh test-away.sh
          mkosi.extra/usr/lib/camera-bridge/lib.sh "${helper_scripts[@]}")
 while IFS= read -r f; do scripts+=("$f"); done < <(find mkosi.extra/usr/lib/camera-bridge -name 'cb-*' -type f | sort)
 
@@ -44,7 +44,7 @@ for f in "${scripts[@]}"; do [ -f "$f" ] || continue; check "bash -n $f" bash -n
 # (C.UTF-8: shellcheck cannot print the non-ASCII characters some scripts contain in the C locale)
 check "shellcheck (all scripts)" env LC_ALL=C.UTF-8 shellcheck -x "${scripts[@]}"
 check "stub daemon parses" python3 -c "import ast; ast.parse(open('stub/camerabridged-stub').read())"
-check "scripts are executable" bash -c 'for f in build.sh build-image.sh build-boot-fallback.sh fetch-go2rtc.sh build-helpers.sh '"${helper_scripts[*]}"' test-static.sh test-vm.sh test-tls.sh test-wifi.sh test-recording-drive.sh test-update.sh test-firewall.sh test-system.sh test-away.sh mkosi.postinst.chroot mkosi.finalize stub/camerabridged-broken mkosi.extra/usr/sbin/cb-* mkosi.extra/usr/lib/camera-bridge/cb-* stub/camerabridged-stub; do [ -x "$f" ] || { echo "not executable: $f"; exit 1; }; done'
+check "scripts are executable" bash -c 'for f in build.sh build-image.sh build-boot-fallback.sh fetch-go2rtc.sh build-helpers.sh '"${helper_scripts[*]}"' test-static.sh test-vm.sh test-tls.sh test-wifi.sh test-recording-drive.sh test-update.sh test-firewall.sh test-arp.sh test-system.sh test-away.sh mkosi.postinst.chroot mkosi.finalize stub/camerabridged-broken mkosi.extra/usr/sbin/cb-* mkosi.extra/usr/lib/camera-bridge/cb-* stub/camerabridged-stub; do [ -x "$f" ] || { echo "not executable: $f"; exit 1; }; done'
 
 # --- build-image.sh's checks of the finished image: debugfs exits 0 whether it finds a file or not, so they read its answer ---------------
 check "build-image.sh's image checks tell a file in the image from a missing one (or a folder of that name)" bash -c '
@@ -88,6 +88,9 @@ check "ruleset is default-deny inbound" grep -q 'policy drop' mkosi.extra/etc/nf
 # The box is the cameras' time server: NTP (UDP 123) only from local/private addresses, in the firewall and in chrony.
 # Only the local network reaches what the box offers (the web page, HomeKit, NTP, SSH, the media ports), IPv6 included; the on-link prefixes.
 check "the firewall offers its services to the local network only (test-firewall.sh)" bash test-firewall.sh
+# On one network twice (a cable and Wi-Fi): each connection answers ARP for its own address only (in network namespaces, as root), and when one
+# drops the box announces the addresses of the others.
+check "each network connection answers ARP for its own address only, and when one drops the others are announced (test-arp.sh)" bash test-arp.sh
 # The internet guard (Watch): DNS (port 53) only from the setup hotspot and from the watched cameras' sets, so the box is never a resolver
 # for the house; nothing is logged or forwarded yet (Seal, the next stage, adds that).
 check "firewall has the sets of watched cameras" bash -c 'f=mkosi.extra/etc/nftables.conf; grep -Pzq "set guarded4 \\{\\s*type ipv4_addr\\s*\\}" "$f" && grep -Pzq "set guarded6 \\{\\s*type ipv6_addr\\s*\\}" "$f"'

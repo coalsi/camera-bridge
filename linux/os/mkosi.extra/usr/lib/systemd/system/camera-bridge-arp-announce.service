@@ -1,0 +1,14 @@
+[Unit]
+Description=Announce the box's addresses when one of its network connections drops
+Documentation=https://github.com/coalsi/camera-bridge/blob/main/linux/os/README.md
+# On one network twice (a cable and Wi-Fi), a router or a Mac may still send to an address at the MAC address of the connection that went;
+# a gratuitous ARP from each connection that is left puts it right at once (cb-arp-announce, arping).
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/camera-bridge/cb-arp-announce --watch
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -29,6 +29,7 @@ systemctl enable \
     chrony.service \
     nftables.service \
     camera-bridge-lan-prefixes.service \
+    camera-bridge-arp-announce.service \
     ssh.service \
     camerabridged.service \
     'var-lib-camera\x2dbridge.mount' \

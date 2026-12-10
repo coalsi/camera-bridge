@@ -15,6 +15,16 @@
 
 export const RELEASE_NOTES = [
   {
+    version: '0.1.139',
+    date: '2026-12-09',
+    title: 'Cable and Wi-Fi at once',
+    items: [
+      'A box connected to the same network by cable and by Wi-Fi now answers for each of its addresses only on that address’s own connection. Until now either connection could answer for both, so your router or a computer could learn the cable’s address at the Wi-Fi’s hardware address, and then lose the box for up to 20 minutes when the Wi-Fi went.',
+      'When one of its connections drops, the box now tells your network straight away where its other addresses are, so phones, computers and your router reach it again at once.',
+      'One connection is still the most reliable way to run the box: the notice that it is on your network twice stays.',
+    ],
+  },
+  {
     version: '0.1.138',
     date: '2026-12-03',
     title: 'H.265 cameras stay on H.265',

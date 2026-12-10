@@ -452,6 +452,7 @@ Recorded video reaches the page as small pieces, and the browser's own video dec
 - Runs straight from the USB stick (the data partition lives on the stick; use a good stick or an SSD in an enclosure) or installs to the machine's internal drive.
 - Intel N100 / N150 mini PCs are the reference hardware (hardware H.264 encode through VA-API). Raspberry Pi 5 (arm64) follows, passthrough only.
 - `wireguard-tools` (`wg`, Debian main) is in the image for Away from home's status; the kernel's WireGuard module and systemd-networkd make the tunnel, and `cb-away` is its root helper.
+- A box on one network by cable and Wi-Fi answers ARP for each address on its own connection only (`arp_ignore=1`, `arp_announce=2` in `/etc/sysctl.d/90-camera-bridge.conf`), so no router or Mac learns one connection's address at the other's MAC address and loses the box when that connection goes. When a connection drops, `cb-arp-announce` (`camera-bridge-arp-announce.service`) announces the addresses of the others from their own interfaces (gratuitous ARP) with `arping` from `iputils-arping` (Debian main), which is in the image for it.
 - Reproducible: the image build is a GitHub Actions workflow (`.github/workflows/os-image.yml`); every release carries SHA-256 and a signature.
 
 ## Repository layout (Linux parts)
